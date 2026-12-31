@@ -1,12 +1,20 @@
 # Switch-mode Grin, specification v5
 
-31 December 2026. This is the current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (91 of 91 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.**
+1 January 2027. The current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (91 of 91 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.** The plan around it: [PLAN.md](PLAN.md). Earlier versions and the reasons behind each choice: the [research history](https://gist.github.com/DanilaGrinRus/5c00a315ac570d8dce894256e0396bce).
 
-Changes from v4, all measured:
-- **RP2 in challenge form:** the masks `S, M_i` are recomputed by the verifier instead of being sent: proof 2,259 → **1,730 B**.
-- **Two-part output ids:** a spend names its input by a 32-byte body id: spend 885 → **818 B**.
-- **20-byte note** (4-byte tag instead of 16).
-- **Records pruned beyond a horizon,** with a records root in each block header: data kept forever is the kernels again.
+## Key decisions
+
+- **Commitment** `(rG + vH, rJ)`: Grin's switch pair, perfectly binding, additive on both halves.
+- **RP2 in challenge form** (1,730 B): the verifier recomputes the masks instead of receiving them; SHA-512 challenges.
+- **Two-part output ids:** a spend names its input by a 32-byte body id and recovers the key hash from its signature (818 B).
+- **GOTS** with reserved sweep leaves: one normal message per output, a deterministic sweep otherwise.
+- **Records pruned beyond the horizon,** a records root in each header: kept forever are the kernels.
+- **A 20-byte note** for restore from seed.
+- **Weights** in Grin's unit, Grin's limit of 40,000.
+
+## Contents
+
+1. [Goal](#1-goal) · 2. [Generators](#2-generators) · 3. [Output](#3-output) · 4. [RP2](#4-range-proof-rp2-challenge-form) · 5. [Kernel and balance](#5-kernel-and-balance) · 6. [Ownership](#6-ownership-gots-spends-and-records): [horizon](#61-records-horizon-and-sync), [wallet rules](#63-wallet-rules-needed-for-gots), [weight and fees](#64-block-weight-and-fees) · 7. [Guarantees](#7-guarantees) · 8. [Restore](#8-wallet-restore-from-seed) · 9. [Legacy outputs](#9-legacy-outputs) · 10. [Measured](#10-measured-rust-k256-one-desktop-core) · 11. [Questions for a reviewer](#11-questions-for-a-reviewer) · 12. [Not done](#12-not-done)
 
 ## 1. Goal
 
@@ -60,9 +68,7 @@ Proves `v ∈ [0, 2^64)` for `(C, D)`, bound to `skh`. Full derivation and sound
 2. Recompute `y` from them, and check `γ = H512(… y ‖ U ‖ T)`.
 3. `L`, `c`, and `σ·K* − c·(Σγ^jT_j − L·H) = a1`, `σ·J − c·U = a2`.
 
-**Why this is as sound as the commitment form.** `S` and `M_i` are determined by `(γ, z, u_i, P_i, D)`, so accepting transcripts of the two forms correspond one to one with the same hash relations, as for Schnorr signatures in `(e, s)` form.
-
-The Chaum–Pedersen relations of all proofs in a block go into one multi-scalar multiplication with random 128-bit weights. Recomputing `S, M_i` costs 17 point combinations per proof; the fixed-base parts (`z·G_i`, `u_i·H`, `z·J`) use precomputed tables, and the 16 products `γ·P_i` with a variable point are what remains. Proofs are independent, so a node checks them on all cores.
+The Chaum–Pedersen relations of all proofs in a block go into one multi-scalar multiplication with random 128-bit weights; proofs are independent, so a node checks them on all cores.
 
 ## 5. Kernel and balance
 
@@ -107,7 +113,7 @@ The Chaum–Pedersen relations of all proofs in a block go into one multi-scalar
 
 ### 6.2 Payments without the receiver online (experiment)
 
-Not part of this specification. Because ownership lives in the records, a sender could build the receiver's output alone from a payment request handed out in advance. That option, with its extra wallet rule W4 and an archive-node restore, is a separate prototype: [experiments/PAYMENT-REQUESTS.md](experiments/PAYMENT-REQUESTS.md).
+Not part of this specification: [experiments/PAYMENT-REQUESTS.md](experiments/PAYMENT-REQUESTS.md).
 
 ### 6.3 Wallet rules (needed for GOTS)
 
@@ -134,9 +140,8 @@ Grin counts a block by weight: input 1, output 21, kernel 3, at most 40,000. One
 - **Capacity:** 287 transactions 1 → 2 per block (Grin today 869), 245 of 2 → 2 (851); a block of only outputs, only spends or only kernels is 1.36–1.37 MB, as today.
 - **Fees (relay policy, not consensus):** minimum fee = weight × 166,666 nanogrin, a third of Grin's 500,000. A 1 → 2 transaction weighs 139 and pays 0.0232 GRIN, as today (46 × 0.0005 = 0.023).
 - **Sweep fee ladder** (section 6.3): 0.014, 0.028, 0.056, 0.112, 0.224, 0.448, 0.896, 1.792 GRIN. The lowest is the relay minimum of a sweep (1 → 1, weight 84); a lower rung would not relay.
-- **Migration** (section 9) weighs a reveal at 5 (type 1, 171 B) or 28 (type 2, 958 B), a seal at 1 (stated here; the prototype checks migration transactions apart from blocks and does not weigh them).
-- **Worst-case check of a full block, one core (k256):** only outputs about 1.0 s (727 × 1.4 ms), only kernels 1.2 s (8,000 × 146 µs, not batched), only spends 0.03 s (1,666 × 15 µs). Batching the kernels in one multi-scalar multiplication would cut the second; not done.
-- Why not keep 869 transactions per block: that needs a limit near 120,000, blocks near 4 MB and a worst-case check near 3.5 s on one core. Grin's blocks are far from full, so the byte limit is kept; raising it later is one constant.
+- **Migration** (section 9): a reveal weighs 5 (type 1, 171 B) or 28 (type 2, 958 B), a seal 1.
+- **Worst-case check of a full block, one core (k256):** only outputs ≈ 1.0 s, only kernels ≈ 1.2 s (not batched), only spends ≈ 0.03 s.
 
 ## 7. Guarantees
 
@@ -160,36 +165,27 @@ Old Pedersen outputs leave through the dormant switch rule: reveal `(C1, C2, v)`
 
 Forged pairs made by someone who knew `log H` at creation cannot be detected per output; the defences are the cap, a cut-off height and prompt migration ([MIGRATION.md](MIGRATION.md)).
 
-**Prototyped** (`validate_migration` in `crates/switchmode`):
+Rules:
 - a reveal is `C ‖ C1 ‖ C2 ‖ v ‖ (c, s)`, 171 B, plus for type 2 a scheme byte and the GOTS signature (958 B in all);
 - the revealed total enters switch-mode through a kernel: `Σ new outputs − (Σv)·(H, 0) = E + o·(G, J)`;
 - the total revealed may not exceed the legacy issuance;
 - type 2 needs a GOTS signature that recovers the `skh` hashed into the output's blinding, over the kernel id, the new output ids and the legacy commitments;
-- type 1 needs a seal `H(reveal ‖ destination)` posted at least 10 blocks earlier (the delay is a parameter).
-
-Checks:
-- a thief who copies a type-2 reveal with its own key, or swaps the destination, is rejected;
-- a reveal with value + 1 is rejected;
-- migrating an output twice is rejected;
-- type 1 without a seal, or 9 blocks after it, is rejected; 10 blocks after it, it passes;
-- a thief who copies a type-1 reveal, with no seal or with a seal posted after seeing it, is rejected;
-- a forged legacy output that issuance never counted passes every per-output check but is stopped by the cap;
-- migrated coins are then spent normally, and fast sync still balances.
+- type 1 needs a seal `H(reveal ‖ destination)` posted at least `D` blocks earlier (10 in the prototype).
 
 ## 10. Measured (Rust, k256, one desktop core)
 
-| | Grin today | v4 | **v5** |
-|---|---:|---:|---:|
-| Kernel | 106 B | 139 B | 139 B |
-| Output | ~0.7 KB | 2,390 B | **1,849 B** |
-| Spend | — | 885 B | **818 B** |
-| 1 → 2 transaction (Plain kernel) | ~1.6 KB | 5,938 B | **4,789 B** (≈ 3.0×) |
-| Kept forever per transaction | 106 B | ≈ 1.1 KB | **139 B** (+ 32 B per block) |
-| UTXO set, 355k outputs | 0.25 GB | ~0.85 GB | **~0.66 GB** |
-| Range proof: prove / verify per output in a block batch | | ~6–10 / 0.8–1.1 ms | ~6–10 / **1.4–1.5 ms** one core, **0.36–0.39 ms** on 8 cores |
-| GOTS key tree per output / sign / verify | | ~0.13 s / 0.02 / 0.05 ms | same |
+| | Grin today | switch-mode |
+|---|---:|---:|
+| Kernel | 106 B | 139 B |
+| Output | ~0.7 KB | **1,849 B** |
+| Spend | — | **818 B** |
+| 1 → 2 transaction (Plain kernel) | ~1.6 KB | **4,789 B** (≈ 3.0×) |
+| Kept forever per transaction | 106 B | **139 B** (+ 32 B per block) |
+| UTXO set, 355k outputs | 0.25 GB | **~0.66 GB** |
+| Range proof: prove / verify per output in a block batch | | ~6–10 / **1.4–1.5 ms** one core, **0.36–0.39 ms** on 8 cores |
+| GOTS key tree per output / sign / verify | | ~0.13 s / 0.02 / 0.05 ms |
 
-The price of the smaller proof is verification time on one core: a block of 15 transactions (31 outputs, 73 KB) validates in about 50 ms single-threaded (v4: 30 ms, 91 KB). libsecp256k1 would be faster.
+A block of 15 transactions (31 outputs, 73 KB) validates in about 50 ms on one core.
 
 A wallet restores without building GOTS trees: the note and the recomputed commitment identify its outputs, and a tree is built only when an output is spent (10 outputs: 0.9 ms instead of 943 ms).
 
