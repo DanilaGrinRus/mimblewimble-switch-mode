@@ -83,7 +83,7 @@ Verification, measured on k256 (not libsecp256k1): about 1.4–1.5 ms per output
 
 | Piece | State |
 |---|---|
-| Switch-mode | Current specification [SPEC.md](SPEC.md); reference code [`crates/switchmode`](../crates/switchmode) (68/68); critical review [REVIEW.md](REVIEW.md). Earlier steps: `07-Spec-v4.md` (in the [research history](https://gist.github.com/DanilaGrinRus/5c00a315ac570d8dce894256e0396bce)), `04-Spec-v3.md` (in the [research history](https://gist.github.com/DanilaGrinRus/5c00a315ac570d8dce894256e0396bce)) (v3), the [switch-mode gist](https://gist.github.com/DanilaGrinRus/ff3d5701415bac753ae6d37a0d86c21b) |
+| Switch-mode | Current specification [SPEC.md](SPEC.md); reference code [`crates/switchmode`](../crates/switchmode) (91/91); critical review [REVIEW.md](REVIEW.md). Earlier steps: `07-Spec-v4.md` (in the [research history](https://gist.github.com/DanilaGrinRus/5c00a315ac570d8dce894256e0396bce)), `04-Spec-v3.md` (in the [research history](https://gist.github.com/DanilaGrinRus/5c00a315ac570d8dce894256e0396bce)) (v3), supporting prototypes in the [switch-mode gist](https://gist.github.com/DanilaGrinRus/ff3d5701415bac753ae6d37a0d86c21b) |
 | Exit rule | Draft RFC with reference code on Grin's library: the [dormant switch rule](https://gist.github.com/DanilaGrinRus/f719b5f3ad2538bdc43de3201a5755d7) |
 | Type 2 | Draft RFC with vectors checked against secp256k1-zkp: [RFC-switch-type-2.md](RFC-switch-type-2.md) |
 | Not done | Cryptographer review; integration into a Grin node; constant-time code; libsecp256k1 timings |

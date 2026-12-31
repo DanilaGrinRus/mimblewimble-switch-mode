@@ -31,6 +31,6 @@ All are permissively licensed (MIT or Apache-2.0) and fetched by Cargo. Nothing 
 
 ## Earlier material
 
-- [Switch-mode gist](https://gist.github.com/DanilaGrinRus/ff3d5701415bac753ae6d37a0d86c21b): the same design with the earlier prototypes (v4, the standalone RP2 and GOTS benches, type 2 with ML-DSA and Falcon, the seed-knowledge proof in RISC Zero).
+- [Switch-mode gist](https://gist.github.com/DanilaGrinRus/ff3d5701415bac753ae6d37a0d86c21b): supporting prototypes that this repository cites but does not contain (v4, the standalone RP2 and GOTS benches, type 2 with ML-DSA and Falcon, the seed-knowledge proof in RISC Zero).
 - [Research history](https://gist.github.com/DanilaGrinRus/5c00a315ac570d8dce894256e0396bce): lattice Mimblewimble measurements, zkVM epochs, the v3 specification, other chains.
 - [Dormant switch rule](https://gist.github.com/DanilaGrinRus/f719b5f3ad2538bdc43de3201a5755d7): the consensus draft for migrating legacy outputs.
