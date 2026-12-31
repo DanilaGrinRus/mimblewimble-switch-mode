@@ -14,3 +14,7 @@ rand = "0.8"
 [[bin]]
 name = "switchmode-checks"
 path = "src/bin/switchmode-checks.rs"
+
+[[bin]]
+name = "experiment-payment-requests"
+path = "src/bin/experiment-payment-requests.rs"
