@@ -1,6 +1,6 @@
 # Switch-mode Grin, specification v5
 
-31 December 2026. This is the current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (91 of 91 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.**
+31 December 2026. This is the current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (100 of 100 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.**
 
 Changes from v4, all measured:
 - **RP2 in challenge form:** the masks `S, M_i` are recomputed by the verifier instead of being sent: proof 2,259 → **1,730 B**.
@@ -112,7 +112,7 @@ In switch-mode the kernel only proves that the excess commits to zero; ownership
 - **Request.** The receiver hands out, in advance and privately, entries `(skh, k_note, idx)` (72 B each): `skh` from its GOTS key for index `idx`, `k_note = SHA256("opt2/req-note/v1" ‖ view ‖ skh)`.
 - **Payment.** The sender sets `r = H256("opt2/req-blind/v1" ‖ k_note)`, builds the output with that entry's `skh`, the range proof, the note `(v ‖ idx)` encrypted under `k_note`, the kernel and the offset, signs its own inputs and broadcasts. The receiver takes no part and may be offline.
 - **Receipt.** The receiver scans with its view key: for each output, `k_note = H(view ‖ skh)`, the note tag, then `C = rG + vH`. It spends with the GOTS key for `idx`.
-- **Safety.** The sender knows `r` and `v`, but a spend needs a GOTS signature that recovers `skh`, so it cannot take the output back. A consensus rule refuses an output whose `skh` repeats one of an unspent output, so an entry paid twice is rejected and one GOTS tree never guards two live outputs. Each entry is meant to be paid once.
+- **Safety.** The sender knows `r` and `v`, but a spend needs a GOTS signature that recovers `skh`, so it cannot take the output back. A consensus rule refuses an output whose `skh` repeats one of an unspent output, so an entry paid twice is rejected while the first payment is unspent: one GOTS tree never guards two live outputs. Once the first payment is spent, a repeat payment on the same entry is valid, and its key has already signed once; wallet rule W4 covers that case. Each entry is meant to be paid once.
 - This works only after the switch: in today's Grin, whoever knows `r` can spend.
 
 ### 6.3 Wallet rules (needed for GOTS)
@@ -122,7 +122,8 @@ A normal leaf is chosen by the message, so two different normal messages for one
 - **W1.** At most one normal message per output. Re-signing the same message is harmless (same signature).
 - **W2.** If a signed transaction is abandoned (not mined, cancelled, rejected), the output is spent only by its **sweep**: one input, one output back to the same wallet, kernel secret, output index, note and fee all derived from `(seed, output index, fee level k)`, signed on reserved leaf `k`. However often it is rebuilt, it is the same message.
 - **W3.** After a restore from seed, outputs created before the restore are treated as possibly signed: their first spend is a sweep, unless the wallet has their signing history.
-- Cost: one extra transaction (≈ 2.9 KB, the sweep fee) after an abandoned transaction or a restore.
+- **W4.** One GOTS key can back two outputs: a payment-request entry paid again after the first payment was spent. The wallet keeps, per key, the leaves it has signed with, and never puts a different message on a used leaf. A normal message that would land on a used leaf moves to a free one: the randomizer takes a counter, `R = SHA256("GrinOTS/R/v1" ‖ sk_seed ‖ class ‖ len ‖ ctx ‖ m ‖ ctr)[..16]` for `ctr > 0` (counter 0 is the ordinary randomizer, so nothing else changes and the verifier is the same). A sweep on a reserved leaf this key already used for another message is refused. A wallet restored from seed learns the used leaves from the records within the horizon. What remains: a key reused after its first spend fell beyond the horizon, in a wallet restored without that history, which has the same 2⁻¹² leaf-collision chance as before W4.
+- Cost: one extra transaction (≈ 2.9 KB, the sweep fee) after an abandoned transaction or a restore; W4 costs nothing on chain.
 
 ## 7. Guarantees
 

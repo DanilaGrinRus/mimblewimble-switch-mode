@@ -79,19 +79,59 @@ fn out_ser(o: &Out4) -> Vec<u8> {
 ///   W2 once a normal message was signed and the transaction is abandoned, the output is spent
 ///      only by its sweep (deterministic message on a reserved leaf);
 ///   W3 after a restore from seed, outputs from before the restore are treated as possibly signed:
-///      their first spend is a sweep, unless the wallet has their signing history.
+///      their first spend is a sweep, unless the wallet has their signing history;
+///   W4 one GOTS key can back two outputs (a payment-request entry paid again after the first
+///      payment was spent). The wallet keeps, per key, the leaves it has signed with and never puts
+///      a different message on a used leaf: a normal message moves to a free leaf by a counter in
+///      the randomizer, a sweep on a used reserved leaf is refused. A restored wallet learns used
+///      leaves from the records within the horizon.
 struct Wallet { seed: [u8; 32], view: [u8; 32], next: Cell<u64>, keys: RefCell<HashMap<u64, std::rc::Rc<gots::Key>>>,
-    signed: RefCell<HashMap<u64, [u8; 32]>>, unknown: RefCell<HashSet<u64>> }
+    signed: RefCell<HashMap<(u64, [u8; 32]), [u8; 32]>>, unknown: RefCell<HashSet<u64>>,
+    /// W4: per key index, leaf -> hash of (output body, message) it signed
+    used: RefCell<HashMap<u64, HashMap<u32, [u8; 32]>>> }
 impl Wallet {
-    fn new(seed: [u8; 32]) -> Self { Wallet { seed, view: wallet::view_key(&seed), next: Cell::new(0), keys: RefCell::new(HashMap::new()), signed: RefCell::new(HashMap::new()), unknown: RefCell::new(HashSet::new()) } }
+    fn new(seed: [u8; 32]) -> Self { Wallet { seed, view: wallet::view_key(&seed), next: Cell::new(0), keys: RefCell::new(HashMap::new()), signed: RefCell::new(HashMap::new()), unknown: RefCell::new(HashSet::new()), used: RefCell::new(HashMap::new()) } }
     /// W1-W3 for a normal message.
-    fn may_sign(&self, idx: u64, msg: &[u8; 32]) -> Result<(), String> {
+    fn may_sign(&self, idx: u64, body: &[u8; 32], msg: &[u8; 32]) -> Result<(), String> {
         if self.unknown.borrow().contains(&idx) { return Err("wallet rule W3: output from before the restore, sweep it first".into()); }
-        match self.signed.borrow().get(&idx) { Some(m) if m != msg => return Err("wallet rule W1/W2: another message was signed for this output, sweep it".into()), _ => {} }
+        match self.signed.borrow().get(&(idx, *body)) { Some(m) if m != msg => return Err("wallet rule W1/W2: another message was signed for this output, sweep it".into()), _ => {} }
         Ok(())
     }
     fn key(&self, idx: u64) -> std::rc::Rc<gots::Key> {
         self.keys.borrow_mut().entry(idx).or_insert_with(|| std::rc::Rc::new(gots::keygen(GP, &self.seed, idx))).clone()
+    }
+    /// W4: sign (body, msg) with key `idx` on a leaf that carries no other message.
+    fn sign_spend(&self, idx: u64, class: u8, body: &[u8; 32], msg: &[u8; 32], rules: bool) -> Result<Vec<u8>, String> {
+        let k = self.key(idx);
+        let tag = hs(&[b"opt2/w4/v1", body, msg]);
+        let free = |leaf: u32| self.used.borrow().get(&idx).and_then(|m| m.get(&leaf)).map_or(true, |t| *t == tag);
+        let ctr = if !rules { 0 } else if class == gots::NORMAL {
+            (0u32..).find(|c| free(gots::leaf_for(&k, class, body, msg, *c))).unwrap()
+        } else {
+            if !free(class as u32) { return Err("wallet rule W4: this key already signed another message on that reserved leaf".into()); }
+            0
+        };
+        let sig = gots::sign_ctr(&k, class, body, msg, ctr);
+        self.used.borrow_mut().entry(idx).or_default().insert(gots::leaf_of(&sig), tag);
+        Ok(sig)
+    }
+    /// W4 after a restore: find the leaves the keys `idxs` signed with in the given records.
+    fn learn_used(&self, idxs: &[u64], records: &[Record]) -> usize {
+        let mut n = 0;
+        for idx in idxs {
+            let skh = self.key(*idx).skh;
+            for r in records {
+                let bodies: Vec<[u8; 32]> = r.spends.iter().map(|s| s.body).collect();
+                let msg = record_msg(&r.kernel_ids, &bodies, &r.out_ids);
+                for s in &r.spends {
+                    if gots::recover(&GP, &s.body, &msg, &s.sig) == Some(skh) {
+                        self.used.borrow_mut().entry(*idx).or_default().insert(gots::leaf_of(&s.sig), hs(&[b"opt2/w4/v1", &s.body, &msg]));
+                        n += 1;
+                    }
+                }
+            }
+        }
+        n
     }
 }
 #[derive(Clone)]
@@ -138,11 +178,12 @@ fn record_msg(kids: &[[u8; 32]], bodies: &[[u8; 32]], out_ids: &[[u8; 32]]) -> [
 fn sign_record(kids: &[[u8; 32]], ins: &[(&Coin, &Wallet)], out_ids: &[[u8; 32]], class: u8, rules: bool) -> Result<Record, String> {
     let bodies: Vec<[u8; 32]> = ins.iter().map(|(c, _)| c.body()).collect();
     let msg = record_msg(kids, &bodies, out_ids);
-    if rules && class == gots::NORMAL { for (c, w) in ins { w.may_sign(c.idx, &msg)?; } }
-    let spends = ins.iter().map(|(c, w)| {
-        if rules && class == gots::NORMAL { w.signed.borrow_mut().insert(c.idx, msg); }
-        Spend { body: c.body(), sig: gots::sign(&w.key(c.idx), class, &c.body(), &msg) }
-    }).collect();
+    if rules && class == gots::NORMAL { for (c, w) in ins { w.may_sign(c.idx, &c.body(), &msg)?; } }
+    let mut spends = vec![];
+    for (c, w) in ins {
+        if rules && class == gots::NORMAL { w.signed.borrow_mut().insert((c.idx, c.body()), msg); }
+        spends.push(Spend { body: c.body(), sig: w.sign_spend(c.idx, class, &c.body(), &msg, rules)? });
+    }
     Ok(Record { kernel_ids: kids.to_vec(), spends, out_ids: out_ids.to_vec() })
 }
 
@@ -854,9 +895,51 @@ pub fn run_all() -> (usize, usize) {
     // bob spends the payment normally
     let (t_bob, _) = build_tx(&gs, &rg, &[(&got[0], &bob)], &[(amount - fee, &miner)], KFeat::Plain { fee }, None);
     let (cbb, _) = build_coinbase(&gs, &rg, &miner, REWARD + fee);
+    let la = gots::leaf_of(&t_bob.record.spends[0].sig);
     let b_bob = block(h + 7, &[cbb, t_bob]);
     check("bob spends the request payment normally", true, validate(&gs, &rg, &ch, &b_bob), &mut pass, &mut fail);
     apply(&mut ch, &b_bob);
+
+    // ---- W4: the same request entry paid again after the first payment was spent ----
+    // alice's change already signed the rejected duplicate (W1/W2), so she sweeps it first
+    let (t_asw, asw_coin) = build_sweep(&gs, &rg, &alice, &t_req_change(&t_req, &alice, &gs), 0);
+    let (cbasw, _) = build_coinbase(&gs, &rg, &miner, REWARD + SWEEP_FEES[0]);
+    let b_asw = block(h + 8, &[cbasw, t_asw]);
+    check("alice sweeps the change that signed the rejected duplicate", true, validate(&gs, &rg, &ch, &b_asw), &mut pass, &mut fail);
+    apply(&mut ch, &b_asw);
+    let (t_re, re_out) = pay_to_request(&gs, &rg, &[(&asw_coin, &alice)], &req[0], 1_000_000_000, &alice, fee).unwrap();
+    let (cbre, _) = build_coinbase(&gs, &rg, &miner, REWARD + fee);
+    let b_re = block(h + 9, &[cbre, t_re]);
+    check("the entry paid again once the first payment is spent: consensus accepts it, so the wallet must cover it", true, validate(&gs, &rg, &ch, &b_re), &mut pass, &mut fail);
+    apply(&mut ch, &b_re);
+    let utxo_now: Vec<Out4> = ch.utxo.values().map(|e| e.out.clone()).collect();
+    let got2 = receive_scan(&gs, &Wallet::new(bob.seed), &utxo_now);
+    let c2 = got2.iter().find(|c| c.com == re_out.com).unwrap().clone();
+    flag("the second payment sits on the same GOTS key as the first", c2.idx == got[0].idx, &mut pass, &mut fail);
+    // a message whose plain signature would land on the first payment's leaf
+    let k2 = bob.key(c2.idx);
+    let (mut bad, mut tries) = ([7u8; 32], 0u32);
+    loop { tries += 1; bad = hs(&[b"w4-search", &bad]); if gots::leaf_for(&k2, gots::NORMAL, &c2.body(), &bad, 0) == la { break; } }
+    flag(&format!("without W4: after {tries} candidate messages one lands on leaf {la} again (one-time key reused)"), true, &mut pass, &mut fail);
+    let s4 = bob.sign_spend(c2.idx, gots::NORMAL, &c2.body(), &bad, true).unwrap();
+    flag(&format!("W4: the wallet signs that message on leaf {} instead, and it verifies", gots::leaf_of(&s4)),
+        gots::leaf_of(&s4) != la && gots::verify(&GP, &k2.skh, &c2.body(), &bad, &s4), &mut pass, &mut fail);
+    let bob_r = Wallet::new(bob.seed);
+    let recs: Vec<Record> = ch.records.iter().flat_map(|(_, rs)| rs.iter().cloned()).collect();
+    let learned = bob_r.learn_used(&[c2.idx], &recs);
+    let s4r = bob_r.sign_spend(c2.idx, gots::NORMAL, &c2.body(), &bad, true).unwrap();
+    flag(&format!("W4 after a restore: the wallet learns {learned} used leaf from the records within the horizon and avoids it"),
+        learned == 1 && gots::leaf_of(&s4r) != la, &mut pass, &mut fail);
+    bob.sign_spend(c2.idx, 3, &c2.body(), &[1u8; 32], true).unwrap();
+    let r4 = bob.sign_spend(c2.idx, 3, &c2.body(), &[2u8; 32], true);
+    flag(&format!("W4: a second message on a reserved leaf already used by this key is refused ({})", r4.as_ref().err().map(|e| e.as_str()).unwrap_or("signed!")), r4.is_err(), &mut pass, &mut fail);
+    let (t_b2, _) = build_tx(&gs, &rg, &[(&c2, &bob)], &[(c2.v - fee, &miner)], KFeat::Plain { fee }, None);
+    let l2 = gots::leaf_of(&t_b2.record.spends[0].sig);
+    let (cbb2, _) = build_coinbase(&gs, &rg, &miner, REWARD + fee);
+    let b_b2 = block(h + 10, &[cbb2, t_b2]);
+    flag(&format!("W4: the normal spend of the second payment uses leaf {l2}, not {la}"), l2 != la, &mut pass, &mut fail);
+    check("bob spends the second payment normally", true, validate(&gs, &rg, &ch, &b_b2), &mut pass, &mut fail);
+    apply(&mut ch, &b_b2);
 
     // ---- migration of legacy Pedersen outputs ----
     let carol = Wallet::new([21u8; 32]); // holds type-2 legacy outputs
@@ -865,7 +948,7 @@ pub fn run_all() -> (usize, usize) {
     let lc2b = legacy_make(&gs, &carol, LEGACY_BASE + 2, 2_000_000_000, 2);
     let lc1 = legacy_make(&gs, &dave, LEGACY_BASE + 1, 5_000_000_000, 1);
     for lc in [&lc2, &lc2b, &lc1] { ch.legacy.insert(compressed(&lc.c).to_vec()); ch.legacy_supply += lc.v; }
-    let hm = h + 8;
+    let hm = h + 11;
     let (m2, m2_coin, _) = build_migration(&gs, &rg, &[(&lc2, &carol)], &carol);
     println!("MIGRATE type-2 reveal {} B per input (amount revealed: {})", m2.reveals[0].bytes(), m2.reveals[0].v);
     // a thief who sees carol's reveal in the mempool and redirects it with its own key

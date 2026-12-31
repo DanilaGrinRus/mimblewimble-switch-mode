@@ -84,10 +84,22 @@ fn digest(p: &Params, class: u8, r: &[u8; 16], ps: &[u8; 16], ctx: &[u8], m: &[u
     (d, leaf)
 }
 /// `class` is NORMAL, or a reserved leaf (fee level) for the sweep message.
-pub fn sign(k: &Key, class: u8, ctx: &[u8], m: &[u8]) -> Vec<u8> {
+pub fn sign(k: &Key, class: u8, ctx: &[u8], m: &[u8]) -> Vec<u8> { sign_ctr(k, class, ctx, m, 0) }
+/// The randomizer; a non-zero counter moves a normal message to another leaf (wallet rule W4).
+/// Counter 0 gives the same bytes as before, so ordinary signatures do not change.
+fn randomizer(k: &Key, class: u8, ctx: &[u8], m: &[u8], ctr: u32) -> [u8; 16] {
+    let mut h = Sha256::new(); h.update(b"GrinOTS/R/v1"); h.update(k.sk_seed); h.update([class]); h.update((ctx.len() as u32).to_le_bytes()); h.update(ctx); h.update(m);
+    if ctr != 0 { h.update(ctr.to_le_bytes()); }
+    h.finalize()[..16].try_into().unwrap()
+}
+/// The leaf a signature with this counter would use, without building it.
+pub fn leaf_for(k: &Key, class: u8, ctx: &[u8], m: &[u8], ctr: u32) -> u32 {
+    digest(&k.p, class, &randomizer(k, class, ctx, m, ctr), &k.pub_seed, ctx, m).1
+}
+pub fn sign_ctr(k: &Key, class: u8, ctx: &[u8], m: &[u8], ctr: u32) -> Vec<u8> {
     assert!(class == NORMAL || (class as u32) < RESERVED);
     let p = &k.p;
-    let r: [u8; 16] = { let mut h = Sha256::new(); h.update(b"GrinOTS/R/v1"); h.update(k.sk_seed); h.update([class]); h.update((ctx.len() as u32).to_le_bytes()); h.update(ctx); h.update(m); h.finalize()[..16].try_into().unwrap() };
+    let r = randomizer(k, class, ctx, m, ctr);
     let (d, leaf) = digest(p, class, &r, &k.pub_seed, ctx, m);
     let mut s = Vec::with_capacity(p.sig_bytes());
     s.extend((leaf as u16).to_be_bytes()); s.extend(r); s.extend(k.pub_seed);
