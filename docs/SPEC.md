@@ -1,6 +1,6 @@
 # Switch-mode Grin, specification v5
 
-31 December 2026. This is the current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (68 of 68 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.**
+31 December 2026. This is the current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (74 of 74 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.**
 
 Changes from v4, all measured:
 - **RP2 in challenge form:** the masks `S, M_i` are recomputed by the verifier instead of being sent: proof 2,259 → **1,730 B**.
@@ -88,7 +88,7 @@ The Chaum–Pedersen relations of all proofs in a block go into one multi-scalar
 **Block validation**, in order:
 1. All range proofs in one batch; every kernel's proof and features.
 2. Each record names kernels of the block, each kernel exactly once; a record without spends holds only Coinbase kernels and Coinbase outputs.
-3. Every output in the block is named by exactly one record; no commitment repeats one in the unspent set.
+3. Every output in the block is named by exactly one record; no commitment repeats one in the unspent set; no key hash `skh` repeats one of an unspent output or another output of the block.
 4. For every spend: recover `skh`, compute the output id. If a record of this block names that id and the output is absent, it is a cut-through spend (used once). Otherwise that id must be unspent (and mature if Coinbase); its commitment enters the balance.
 5. Every named output id is either in the block or spent in it.
 6. Coinbase check and balance.
@@ -105,7 +105,17 @@ The Chaum–Pedersen relations of all proofs in a block go into one multi-scalar
 - For ownership older than the horizon it trusts proof of work. Stealing through an old record therefore needs majority hashpower over the horizon: the assumption Grin's horizon already makes.
 - **Kept forever per transaction: the kernel** (139 B, against 106 B today) plus 32 B per block. Records cost about 0.9 KB per 1 → 2 transaction only within the horizon and on archive nodes.
 
-### 6.2 Wallet rules (needed for GOTS)
+### 6.2 Payments without the receiver online
+
+In switch-mode the kernel only proves that the excess commits to zero; ownership lives in the records. So the sender can build the receiver's output alone, provided it has a fresh key hash for it:
+
+- **Request.** The receiver hands out, in advance and privately, entries `(skh, k_note, idx)` (72 B each): `skh` from its GOTS key for index `idx`, `k_note = SHA256("opt2/req-note/v1" ‖ view ‖ skh)`.
+- **Payment.** The sender sets `r = H256("opt2/req-blind/v1" ‖ k_note)`, builds the output with that entry's `skh`, the range proof, the note `(v ‖ idx)` encrypted under `k_note`, the kernel and the offset, signs its own inputs and broadcasts. The receiver takes no part and may be offline.
+- **Receipt.** The receiver scans with its view key: for each output, `k_note = H(view ‖ skh)`, the note tag, then `C = rG + vH`. It spends with the GOTS key for `idx`.
+- **Safety.** The sender knows `r` and `v`, but a spend needs a GOTS signature that recovers `skh`, so it cannot take the output back. A consensus rule refuses an output whose `skh` repeats one of an unspent output, so an entry paid twice is rejected and one GOTS tree never guards two live outputs. Each entry is meant to be paid once.
+- This works only after the switch: in today's Grin, whoever knows `r` can spend.
+
+### 6.3 Wallet rules (needed for GOTS)
 
 A normal leaf is chosen by the message, so two different normal messages for one output share a leaf with probability 2⁻¹², and then a forgery costs about 2³⁹ hashes. The rules keep every leaf to one message:
 

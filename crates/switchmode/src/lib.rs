@@ -258,6 +258,13 @@ fn validate(gs: &Gens, rg: &rp2::Rp2Gens, ch: &Chain, b: &Block) -> Result<(), S
         for id in &r.out_ids { if claimed.insert(*id, false).is_some() { return Err("duplicate output id".into()); } }
     }
     if kset.values().any(|(n, _)| *n != 0) { return Err("kernel not covered by a record".into()); }
+    // a key hash may not repeat among unspent outputs: two outputs on one GOTS tree would make its
+    // leaves sign messages for two outputs (a payment request entry must be paid once)
+    let live: HashSet<[u8; 32]> = ch.utxo.values().map(|e| e.out.skh).collect();
+    let mut here = HashSet::new();
+    for o in &b.outputs {
+        if live.contains(&o.skh) || !here.insert(o.skh) { return Err("key hash already used by an unspent output".into()); }
+    }
     for o in &b.outputs {
         if ch.coms.contains(&com_bytes(&o.com)) { return Err("duplicate commitment".into()); }
         match claimed.get_mut(&out_id(o)) { Some(s) if !*s => *s = true, _ => return Err("output not claimed by any record".into()) }
@@ -308,6 +315,63 @@ fn check(name: &str, want_ok: bool, r: Result<(), String>, pass: &mut usize, fai
 fn flag(name: &str, cond: bool, pass: &mut usize, fail: &mut usize) {
     if cond { *pass += 1 } else { *fail += 1 }
     println!("{} {name}", if cond { "PASS" } else { "FAIL" });
+}
+
+// ---------- payment requests: the sender pays alone, the receiver can be offline ----------
+// The receiver hands out, in advance and privately, entries (skh, k_note, idx). The sender builds
+// the receiver's output itself: r = H(k_note), the range proof, the note, the kernel and the
+// offset. Knowing r does not let the sender spend it: a spend needs the GOTS key behind skh.
+const REQ_BASE: u64 = 1 << 50;
+#[derive(Clone)]
+struct ReqEntry { skh: [u8; 32], k_note: [u8; 32], idx: u64 }
+impl ReqEntry { fn bytes() -> usize { 32 + 32 + 8 } }
+fn req_key(view: &[u8; 32], skh: &[u8; 32]) -> [u8; 32] { hs(&[b"opt2/req-note/v1", view, skh]) }
+fn req_blind(k: &[u8; 32]) -> Scalar { reduce(&hs(&[b"opt2/req-blind/v1", k])) }
+fn req_note(k: &[u8; 32], com: &Com, v: u64, idx: u64) -> [u8; NOTE_BYTES] {
+    let st = hs(&[b"opt2/req-stream/v1", k, &com_bytes(com)]); let mut n = [0u8; NOTE_BYTES];
+    for (i, b) in v.to_le_bytes().iter().chain(idx.to_le_bytes().iter()).enumerate() { n[i] = b ^ st[i]; }
+    n[16..].copy_from_slice(&st[16..20]); n
+}
+fn req_open(k: &[u8; 32], com: &Com, n: &[u8; NOTE_BYTES]) -> Option<(u64, u64)> {
+    let st = hs(&[b"opt2/req-stream/v1", k, &com_bytes(com)]); if n[16..] != st[16..20] { return None; }
+    let mut p = [0u8; 16]; for i in 0..16 { p[i] = n[i] ^ st[i]; }
+    Some((u64::from_le_bytes(p[..8].try_into().unwrap()), u64::from_le_bytes(p[8..].try_into().unwrap())))
+}
+impl Wallet {
+    /// `n` fresh request entries starting at request number `first`.
+    fn request(&self, first: u64, n: u64) -> Vec<ReqEntry> {
+        (0..n).map(|j| { let idx = REQ_BASE + first + j; let skh = self.key(idx).skh; ReqEntry { skh, k_note: req_key(&self.view, &skh), idx } }).collect()
+    }
+}
+/// The sender alone pays `amount` to a request entry, with change to itself.
+fn pay_to_request(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&Coin, &Wallet)], e: &ReqEntry, amount: u64, change_to: &Wallet, fee: u64) -> Result<(Tx, Out4), String> {
+    let total: u64 = ins.iter().map(|(c, _)| c.v).sum();
+    let r = req_blind(&e.k_note);
+    let (c, d, rp) = rp2::prove_cs(rg, amount, &r, &e.skh, &mut rand::rngs::OsRng);
+    let com = Com { c, d };
+    let pay = Out4 { features: OUT_PLAIN, com, rp, skh: e.skh, note: req_note(&e.k_note, &com, amount, e.idx) };
+    let (chg, chg_coin) = make_output(gs, rg, change_to, total - amount - fee, OUT_PLAIN);
+    let x = Os.scalar();
+    let kernel = kernel_det(gs, KFeat::Plain { fee }, &x);
+    let out_ids = vec![out_id(&pay), out_id(&chg)];
+    let record = sign_record(&[kernel_id(&kernel)], ins, &out_ids, gots::NORMAL, true)?;
+    let offset = r + chg_coin.r - ins.iter().fold(Scalar::ZERO, |a, (c, _)| a + c.r) - x;
+    Ok((Tx { record, outputs: vec![pay.clone(), chg], kernels: vec![kernel], offset }, pay))
+}
+/// The receiver finds request payments with its view key alone and gets spendable coins.
+fn receive_scan(gs: &Gens, w: &Wallet, outs: &[Out4]) -> Vec<Coin> {
+    outs.iter().filter_map(|o| {
+        let k = req_key(&w.view, &o.skh);
+        let (v, idx) = req_open(&k, &o.com, &o.note)?;
+        let r = req_blind(&k);
+        (idx >= REQ_BASE && commit(gs, v, &r) == o.com).then(|| Coin { com: o.com, r, v, idx, features: o.features, note: o.note })
+    }).collect()
+}
+
+/// Alice's change coin of a request payment (the output her own view key opens).
+fn t_req_change(t: &Tx, w: &Wallet, gs: &Gens) -> Coin {
+    t.outputs.iter().find_map(|o| note_open5(&w.view, &o.com, &o.note).filter(|(v, idx)| commit(gs, *v, &wallet::blind(&w.seed, *idx)) == o.com)
+        .map(|(v, idx)| Coin { com: o.com, r: wallet::blind(&w.seed, idx), v, idx, features: o.features, note: o.note })).unwrap()
 }
 
 /// Restore without key trees: the note and the recomputed commitment identify the wallet's
@@ -663,6 +727,35 @@ pub fn run_all() -> (usize, usize) {
     let b_new = block(h + 5, &[cb9, t_new]);
     check("W3: the swept output is then spent normally", true, validate(&gs, &rg, &ch, &b_new), &mut pass, &mut fail);
     apply(&mut ch, &b_new);
+
+    // ---- payment by request: the receiver (bob) is offline while alice pays ----
+    let req = bob.request(0, 4);
+    println!("REQUEST 4 entries: {} B to hand to the payer in advance ({} B each)", 4 * ReqEntry::bytes(), ReqEntry::bytes());
+    let amount = 3_000_000_000u64;
+    let (t_req, pay_out) = pay_to_request(&gs, &rg, &[(&sw_coin, &alice)], &req[0], amount, &alice, fee).unwrap();
+    let (cbr, _) = build_coinbase(&gs, &rg, &miner, REWARD + fee);
+    let b_req = block(h + 6, &[cbr, t_req.clone()]);
+    check(&format!("alice pays bob's request entry alone, bob offline ({} B transaction)", t_req.record.bytes() + 2 * OUT_BYTES + 139 + 32), true, validate(&gs, &rg, &ch, &b_req), &mut pass, &mut fail);
+    apply(&mut ch, &b_req);
+    let utxo_now: Vec<Out4> = ch.utxo.values().map(|e| e.out.clone()).collect();
+    let got = receive_scan(&gs, &Wallet::new(bob.seed), &utxo_now);
+    flag(&format!("bob finds the payment later with his view key alone ({} found, value {})", got.len(), got.iter().map(|c| c.v).sum::<u64>()), got.len() == 1 && got[0].v == amount && got[0].com == pay_out.com, &mut pass, &mut fail);
+    flag("a stranger's wallet finds nothing", receive_scan(&gs, &Wallet::new([9u8; 32]), &utxo_now).is_empty(), &mut pass, &mut fail);
+    // alice knows r, v and the body id of bob's output, and tries to take it back with her key
+    let stolen = Coin { com: pay_out.com, r: req_blind(&req[0].k_note), v: amount, idx: 999, features: OUT_PLAIN, note: pay_out.note };
+    let (t_back, _) = build_tx(&gs, &rg, &[(&stolen, &alice)], &[(amount - fee, &alice)], KFeat::Plain { fee }, None);
+    let (cbs, _) = build_coinbase(&gs, &rg, &miner, REWARD + fee);
+    check("the payer, who knows r and v, tries to spend bob's output with her own key", false, validate(&gs, &rg, &ch, &block(h + 7, &[cbs, t_back])), &mut pass, &mut fail);
+    // the same entry paid again while the first payment is unspent
+    let (t_dup, _) = pay_to_request(&gs, &rg, &[(&t_req_change(&t_req, &alice, &gs), &alice)], &req[0], 1_000_000_000, &alice, fee).unwrap();
+    let (cbd, _) = build_coinbase(&gs, &rg, &miner, REWARD + fee);
+    check("the same request entry paid twice", false, validate(&gs, &rg, &ch, &block(h + 7, &[cbd, t_dup])), &mut pass, &mut fail);
+    // bob spends the payment normally
+    let (t_bob, _) = build_tx(&gs, &rg, &[(&got[0], &bob)], &[(amount - fee, &miner)], KFeat::Plain { fee }, None);
+    let (cbb, _) = build_coinbase(&gs, &rg, &miner, REWARD + fee);
+    let b_bob = block(h + 7, &[cbb, t_bob]);
+    check("bob spends the request payment normally", true, validate(&gs, &rg, &ch, &b_bob), &mut pass, &mut fail);
+    apply(&mut ch, &b_bob);
 
     // ---- a full block's verification time: 1 coinbase + 15 transactions 1 -> 2 ----
     {
