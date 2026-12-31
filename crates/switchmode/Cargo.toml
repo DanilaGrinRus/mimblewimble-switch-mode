@@ -1,0 +1,16 @@
+[package]
+name = "switchmode"
+version = "0.5.0"
+edition = "2021"
+license = "MIT"
+description = "Switch-mode Grin reference prototype: RP2 range proofs, GOTS spend signatures, spend records, chain validation and attacks"
+
+[dependencies]
+switchmode-core = { path = "../core" }
+k256 = { version = "=0.13.4", default-features = false, features = ["arithmetic", "alloc", "expose-field"] }
+sha2 = "=0.10.9"
+rand = "0.8"
+
+[[bin]]
+name = "switchmode-checks"
+path = "src/bin/switchmode-checks.rs"

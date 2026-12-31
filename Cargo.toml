@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/switchmode"]
+
+[profile.release]
+opt-level = 3
+
+# the checks run the whole chain; keep tests optimized
+[profile.test]
+opt-level = 3

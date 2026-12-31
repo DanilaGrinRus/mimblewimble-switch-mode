@@ -1,0 +1,10 @@
+[package]
+name = "switchmode-core"
+version = "0.5.0"
+edition = "2021"
+license = "MIT"
+description = "Switch-mode Grin: commitments, kernels with Grin's features, balance and coinbase checks, wallet derivation, multi-scalar multiplication"
+
+[dependencies]
+k256 = { version = "=0.13.4", default-features = false, features = ["arithmetic", "alloc"] }
+sha2 = { version = "=0.10.9", default-features = false }
