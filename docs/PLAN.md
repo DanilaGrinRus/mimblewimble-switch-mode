@@ -21,6 +21,13 @@ A canary decides when to switch it on. Mimblewimble stays as it is: small kernel
 
 Why type 2 now: every ordinary spend creates new outputs. If wallets adopt type 2 years before any activation, most coins will be type 2 by then without anyone acting. Only coins that never move stay type 1.
 
+**Adopting type 2 safely.** For the network a type-2 output is an ordinary Grin output: it spends normally, needs no fork, and nothing is lost if the community later chooses another post-quantum path (the embedded key hash simply goes unused, and those coins migrate like type 1). A wallet can also stop at any time: every later spend creates type-1 outputs again. The real lock-in is restore: a wallet that knows only types 0 and 1 silently skips type-2 outputs when restoring from seed, so a user who switches wallets sees less than they own. Hence this order:
+
+1. Discuss the RFC with the community; switch nothing on.
+2. Teach wallets to **find** type-2 outputs on restore (GrinSight first, then a change proposed to grin-wallet). Harmless: no such output exists yet.
+3. Only then **create** type-2 outputs, opt-in in the settings first, by default only once the main wallets restore them.
+4. Keep an escape hatch: "move everything back to ordinary outputs", one transaction to self with type-1 outputs.
+
 ## 2. The one hard fork, shipped dormant
 
 ### 2a. Exit from the old outputs (the dormant switch rule)
