@@ -40,6 +40,23 @@ So no proof about a single output can catch it. The pair really does commit to `
   - the seed restores the commitment;
   - type-1 and type-2 commitments differ, so a wallet that knows only type 1 will not find type-2 outputs.
 - Claim size: 1,733 B with Falcon-512, 3,902 B with ML-DSA-44.
-- The serialization follows secp256k1-zkp's `blind_switch` as reimplemented in our Ledger app. It was not compared byte for byte with grin here.
+- The serialization follows secp256k1-zkp's `blind_switch`. It was later checked byte for byte against the library itself (`results/type2-vectors.txt`, see SOURCES.md).
 - Suggestion: hash a scheme identifier with the key (`skh = SHA256(scheme ‖ pk)`), so the fork can tell which signature scheme to expect.
 
+## Prototype
+
+**Prototyped** (`validate_migration` in `crates/switchmode`):
+- a reveal is `C ‖ C1 ‖ C2 ‖ v ‖ (c, s)`, 171 B, plus for type 2 a scheme byte and the GOTS signature (958 B in all);
+- the revealed total enters switch-mode through a kernel: `Σ new outputs − (Σv)·(H, 0) = E + o·(G, J)`;
+- the total revealed may not exceed the legacy issuance;
+- type 2 needs a GOTS signature that recovers the `skh` hashed into the output's blinding, over the kernel id, the new output ids and the legacy commitments;
+- type 1 needs a seal `H(reveal ‖ destination)` posted at least 10 blocks earlier (the delay is a parameter).
+
+Checks:
+- a thief who copies a type-2 reveal with its own key, or swaps the destination, is rejected;
+- a reveal with value + 1 is rejected;
+- migrating an output twice is rejected;
+- type 1 without a seal, or 9 blocks after it, is rejected; 10 blocks after it, it passes;
+- a thief who copies a type-1 reveal, with no seal or with a seal posted after seeing it, is rejected;
+- a forged legacy output that issuance never counted passes every per-output check but is stopped by the cap;
+- migrated coins are then spent normally, and fast sync still balances.

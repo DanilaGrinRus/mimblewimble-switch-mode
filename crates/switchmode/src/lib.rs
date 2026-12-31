@@ -205,7 +205,9 @@ struct Entry { out: Out4, height: u64 }
 /// The unspent set is keyed by output id. History kept by a pruning node: every kernel, the total
 /// offset and reward, and one records root per block header; records only within the horizon.
 struct Chain { utxo: HashMap<[u8; 32], Entry>, coms: HashSet<Vec<u8>>, nrd: HashMap<Vec<u8>, u64>,
-    kernels: Vec<Kernel3>, offset: Scalar, minted: u64, roots: Vec<(u64, [u8; 32])>, records: Vec<(u64, Vec<Record>)> }
+    kernels: Vec<Kernel3>, offset: Scalar, minted: u64, roots: Vec<(u64, [u8; 32])>, records: Vec<(u64, Vec<Record>)>,
+    /// legacy (Pedersen) outputs not yet migrated, their total issuance, what has been revealed, and seals
+    legacy: HashSet<Vec<u8>>, legacy_supply: u64, revealed: u64, seals: HashMap<[u8; 32], u64> }
 fn records_root(rs: &[Record]) -> [u8; 32] {
     let mut h = Sha256::new(); h.update(b"opt2/records-root/v5"); h.update((rs.len() as u32).to_le_bytes());
     for r in rs { h.update(hs(&[&r.ser()])); }
@@ -411,6 +413,105 @@ fn compressed(p: &P) -> [u8; 33] { p.to_affine().to_encoded_point(true).as_bytes
 fn switch_hash2(c1: &P, c2: &P, skh: &[u8; 32]) -> Scalar { reduce(&hs(&[&commit_bytes(c1), &compressed(c2), skh])) }
 struct Claim { c1: P, c2: P, v: u64, cp_c: Scalar, cp_s: Scalar, sig: Vec<u8>, dest: [u8; 32] }
 impl Claim { fn bytes(&self) -> usize { 33 + 33 + 8 + 64 + self.sig.len() + 32 } }
+// ---------- migration of legacy Pedersen outputs (the dormant switch rule) ----------
+// A legacy output C = r G + v H, r = x + H(C1 || C2 [|| skh]), C1 = x G + v H, C2 = x J.
+// It leaves by a reveal (C1, C2, v) with a Chaum-Pedersen proof that (C1 - v H, C2) share x;
+// v is then public and enters switch-mode through a kernel, under a cap on total issuance.
+// Ownership: type 2 by a GOTS signature for the skh hashed into r (one step); type 1 by a seal,
+// a hash of the reveal and its destination, posted SEAL_DELAY blocks earlier.
+const SEAL_DELAY: u64 = 10;
+/// Legacy key paths live in their own index range, so their GOTS trees never guard a new output.
+const LEGACY_BASE: u64 = 1 << 55;
+#[derive(Clone)]
+struct LegacyCoin { c: P, x: Scalar, v: u64, kind: u8, idx: u64 }
+fn switch_hash1(c1: &P, c2: &P) -> Scalar { reduce(&hs(&[&commit_bytes(c1), &compressed(c2)])) }
+fn legacy_make(gs: &Gens, w: &Wallet, idx: u64, v: u64, kind: u8) -> LegacyCoin {
+    let x = reduce(&hs(&[b"opt2/legacy-x/v1", &w.seed, &idx.to_le_bytes()]));
+    let (c1, c2) = (gs.g * x + gs.h * Scalar::from(v), gs.j * x);
+    let h = if kind == 2 { switch_hash2(&c1, &c2, &w.key(idx).skh) } else { switch_hash1(&c1, &c2) };
+    LegacyCoin { c: c1 + gs.g * h, x, v, kind, idx }
+}
+#[derive(Clone)]
+struct Reveal { c: P, c1: P, c2: P, v: u64, cp_c: Scalar, cp_s: Scalar, sig: Option<Vec<u8>> }
+impl Reveal { fn bytes(&self) -> usize { 33 * 3 + 8 + 64 + self.sig.as_ref().map_or(0, |s| 1 + s.len()) } }
+#[derive(Clone)]
+struct MigTx { reveals: Vec<Reveal>, outputs: Vec<Out4>, kernel: Kernel3, offset: Scalar }
+fn mig_msg(kid: &[u8; 32], out_ids: &[[u8; 32]], cs: &[P]) -> [u8; 32] {
+    let mut h = Sha256::new(); h.update(b"opt2/migrate/v1"); h.update(kid);
+    h.update((out_ids.len() as u32).to_le_bytes()); for o in out_ids { h.update(o); }
+    h.update((cs.len() as u32).to_le_bytes()); for c in cs { h.update(compressed(c)); }
+    h.finalize().into()
+}
+fn seal_of(r: &Reveal, msg: &[u8; 32]) -> [u8; 32] {
+    hs(&[b"opt2/seal/v1", &compressed(&r.c), &compressed(&r.c1), &compressed(&r.c2), &r.v.to_le_bytes(), msg])
+}
+/// The owner moves legacy coins into one switch-mode output of `to`. Returns the transaction and,
+/// for type-1 inputs, the seals to post first.
+fn build_migration(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&LegacyCoin, &Wallet)], to: &Wallet) -> (MigTx, Coin, Vec<[u8; 32]>) {
+    let total: u64 = ins.iter().map(|(c, _)| c.v).sum();
+    let (out, coin) = make_output(gs, rg, to, total, OUT_PLAIN);
+    let x = Os.scalar();
+    let kernel = kernel_det(gs, KFeat::Plain { fee: 0 }, &x);
+    let cs: Vec<P> = ins.iter().map(|(c, _)| c.c).collect();
+    let msg = mig_msg(&kernel_id(&kernel), &[out_id(&out)], &cs);
+    let mut seals = vec![];
+    let reveals = ins.iter().map(|(lc, w)| {
+        let (c1, c2) = (gs.g * lc.x + gs.h * Scalar::from(lc.v), gs.j * lc.x);
+        let wn = Os.scalar();
+        let cc = cp_challenge(&lc.c, &(c1 - gs.h * Scalar::from(lc.v)), &c2, &(gs.g * wn), &(gs.j * wn), lc.v);
+        let mut rv = Reveal { c: lc.c, c1, c2, v: lc.v, cp_c: cc, cp_s: wn + cc * lc.x, sig: None };
+        if lc.kind == 2 { rv.sig = Some(gots::sign(&w.key(lc.idx), gots::NORMAL, &compressed(&lc.c), &msg)); } else { seals.push(seal_of(&rv, &msg)); }
+        rv
+    }).collect();
+    (MigTx { reveals, outputs: vec![out], kernel, offset: coin.r - x }, coin, seals)
+}
+fn validate_migration(gs: &Gens, rg: &rp2::Rp2Gens, ch: &Chain, height: u64, m: &MigTx) -> Result<(), String> {
+    let items: Vec<(P, P, [u8; 32], &rp2::ProofCs)> = m.outputs.iter().map(|o| (o.com.c, o.com.d, o.skh, &o.rp)).collect();
+    if !rp2::verify_batch_cs(rg, &items, &mut weight) { return Err("range proof".into()); }
+    if !kernel3_verify(gs, &m.kernel) { return Err("kernel".into()); }
+    let live: HashSet<[u8; 32]> = ch.utxo.values().map(|e| e.out.skh).collect();
+    for o in &m.outputs { if live.contains(&o.skh) || ch.coms.contains(&com_bytes(&o.com)) { return Err("output repeats a live key hash or commitment".into()); } }
+    let out_ids: Vec<[u8; 32]> = m.outputs.iter().map(out_id).collect();
+    let cs: Vec<P> = m.reveals.iter().map(|r| r.c).collect();
+    let msg = mig_msg(&kernel_id(&m.kernel), &out_ids, &cs);
+    let mut seen = HashSet::new();
+    let mut total = 0u64;
+    for r in &m.reveals {
+        let key = compressed(&r.c).to_vec();
+        if !ch.legacy.contains(&key) || !seen.insert(key) { return Err("legacy output unknown, already migrated or repeated".into()); }
+        let p = r.c1 - gs.h * Scalar::from(r.v);
+        let (r1, r2) = (gs.g * r.cp_s - p * r.cp_c, gs.j * r.cp_s - r.c2 * r.cp_c);
+        if cp_challenge(&r.c, &p, &r.c2, &r1, &r2, r.v) != r.cp_c { return Err("value proof".into()); }
+        match &r.sig {
+            Some(sig) => {
+                let skh = gots::recover(&GP, &compressed(&r.c), &msg, sig).ok_or("malformed signature")?;
+                if r.c != r.c1 + gs.g * switch_hash2(&r.c1, &r.c2, &skh) { return Err("type 2: the key does not belong to the output".into()); }
+            }
+            None => {
+                if r.c != r.c1 + gs.g * switch_hash1(&r.c1, &r.c2) { return Err("type 1: hash link".into()); }
+                match ch.seals.get(&seal_of(r, &msg)) {
+                    Some(hs) if *hs + SEAL_DELAY <= height => {}
+                    Some(_) => return Err("type 1: seal too recent".into()),
+                    None => return Err("type 1: no seal for this reveal and destination".into()),
+                }
+            }
+        }
+        total += r.v;
+    }
+    if ch.revealed + total > ch.legacy_supply { return Err("supply cap: revealed total would exceed legacy issuance".into()); }
+    let lhs = m.outputs.iter().fold(Com::ZERO, |a, o| a.add(&o.com)).sub(&Com { c: gs.h * Scalar::from(total), d: P::IDENTITY });
+    let rhs = m.kernel.excess.add(&Com { c: gs.g * m.offset, d: gs.j * m.offset });
+    if lhs != rhs { return Err("balance".into()); }
+    Ok(())
+}
+fn apply_migration(ch: &mut Chain, height: u64, m: &MigTx) {
+    let total: u64 = m.reveals.iter().map(|r| r.v).sum();
+    for r in &m.reveals { ch.legacy.remove(&compressed(&r.c).to_vec()); }
+    ch.revealed += total; ch.minted += total;
+    for o in &m.outputs { ch.coms.insert(com_bytes(&o.com)); ch.utxo.insert(out_id(o), Entry { out: o.clone(), height }); }
+    ch.kernels.push(m.kernel.clone()); ch.offset += m.offset;
+}
+
 fn cp_challenge(c: &P, p: &P, c2: &P, r1: &P, r2: &P, v: u64) -> Scalar {
     reduce(&hs(&[b"t2/cp/v1", &compressed(c), &compressed(p), &compressed(c2), &compressed(r1), &compressed(r2), &v.to_le_bytes()]))
 }
@@ -757,6 +858,55 @@ pub fn run_all() -> (usize, usize) {
     check("bob spends the request payment normally", true, validate(&gs, &rg, &ch, &b_bob), &mut pass, &mut fail);
     apply(&mut ch, &b_bob);
 
+    // ---- migration of legacy Pedersen outputs ----
+    let carol = Wallet::new([21u8; 32]); // holds type-2 legacy outputs
+    let dave = Wallet::new([22u8; 32]);  // holds type-1 legacy outputs
+    let lc2 = legacy_make(&gs, &carol, LEGACY_BASE + 1, 7_000_000_000, 2);
+    let lc2b = legacy_make(&gs, &carol, LEGACY_BASE + 2, 2_000_000_000, 2);
+    let lc1 = legacy_make(&gs, &dave, LEGACY_BASE + 1, 5_000_000_000, 1);
+    for lc in [&lc2, &lc2b, &lc1] { ch.legacy.insert(compressed(&lc.c).to_vec()); ch.legacy_supply += lc.v; }
+    let hm = h + 8;
+    let (m2, m2_coin, _) = build_migration(&gs, &rg, &[(&lc2, &carol)], &carol);
+    println!("MIGRATE type-2 reveal {} B per input (amount revealed: {})", m2.reveals[0].bytes(), m2.reveals[0].v);
+    // a thief who sees carol's reveal in the mempool and redirects it with its own key
+    let (mt, _, _) = build_migration(&gs, &rg, &[(&lc2, &mallory)], &mallory);
+    let mut thief = mt.clone(); thief.reveals[0] = Reveal { sig: thief.reveals[0].sig.clone(), ..m2.reveals[0].clone() };
+    check("type 2: a thief reuses carol's reveal with its own GOTS key and destination", false, validate_migration(&gs, &rg, &ch, hm, &thief), &mut pass, &mut fail);
+    let mut wrongv = m2.clone(); wrongv.reveals[0].v += 1;
+    check("type 2: the reveal with value + 1", false, validate_migration(&gs, &rg, &ch, hm, &wrongv), &mut pass, &mut fail);
+    let mut redirect = m2.clone(); let (o_m, _) = make_output(&gs, &rg, &mallory, lc2.v, OUT_PLAIN); redirect.outputs[0] = o_m;
+    check("type 2: carol's signed reveal with the output swapped for the thief's", false, validate_migration(&gs, &rg, &ch, hm, &redirect), &mut pass, &mut fail);
+    check("type 2: carol moves her legacy output in one step", true, validate_migration(&gs, &rg, &ch, hm, &m2), &mut pass, &mut fail);
+    apply_migration(&mut ch, hm, &m2);
+    let (m2again, _, _) = build_migration(&gs, &rg, &[(&lc2, &carol)], &carol);
+    check("type 2: the same legacy output migrated again (fresh destination)", false, validate_migration(&gs, &rg, &ch, hm, &m2again), &mut pass, &mut fail);
+    // type 1: seal, wait, reveal
+    let (m1, _, seals) = build_migration(&gs, &rg, &[(&lc1, &dave)], &dave);
+    check("type 1: reveal without a seal", false, validate_migration(&gs, &rg, &ch, hm, &m1), &mut pass, &mut fail);
+    ch.seals.insert(seals[0], hm);
+    check(&format!("type 1: reveal {} blocks after the seal", SEAL_DELAY - 1), false, validate_migration(&gs, &rg, &ch, hm + SEAL_DELAY - 1, &m1), &mut pass, &mut fail);
+    let (mt1, _, _) = build_migration(&gs, &rg, &[(&lc1, &mallory)], &mallory);
+    let mut thief1 = mt1.clone(); thief1.reveals[0] = m1.reveals[0].clone();
+    check("type 1: a thief copies dave's reveal with its own destination (no seal of its own)", false, validate_migration(&gs, &rg, &ch, hm + SEAL_DELAY, &thief1), &mut pass, &mut fail);
+    ch.seals.insert(seal_of(&thief1.reveals[0], &mig_msg(&kernel_id(&thief1.kernel), &[out_id(&thief1.outputs[0])], &[lc1.c])), hm + SEAL_DELAY);
+    check("type 1: ... and with a fresh seal posted after seeing the reveal", false, validate_migration(&gs, &rg, &ch, hm + SEAL_DELAY, &thief1), &mut pass, &mut fail);
+    check(&format!("type 1: dave reveals {} blocks after his seal", SEAL_DELAY), true, validate_migration(&gs, &rg, &ch, hm + SEAL_DELAY, &m1), &mut pass, &mut fail);
+    apply_migration(&mut ch, hm + SEAL_DELAY, &m1);
+    // a forged legacy output that issuance never accounted for (made by someone who knew log H)
+    let forged = legacy_make(&gs, &mallory, LEGACY_BASE + 7, 4_000_000_000, 2);
+    ch.legacy.insert(compressed(&forged.c).to_vec());
+    let (mf, _, _) = build_migration(&gs, &rg, &[(&forged, &mallory)], &mallory);
+    check(&format!("forged legacy output: per-output checks cannot tell, the supply cap stops it (revealed {} of {})", ch.revealed, ch.legacy_supply), false, validate_migration(&gs, &rg, &ch, hm + SEAL_DELAY, &mf), &mut pass, &mut fail);
+    let (m2b, _, _) = build_migration(&gs, &rg, &[(&lc2b, &carol)], &carol);
+    check("an honest migration still fits under the cap", true, validate_migration(&gs, &rg, &ch, hm + SEAL_DELAY, &m2b), &mut pass, &mut fail);
+    apply_migration(&mut ch, hm + SEAL_DELAY, &m2b);
+    // carol spends her migrated coin normally
+    let (t_c, _) = build_tx(&gs, &rg, &[(&m2_coin, &carol)], &[(m2_coin.v - fee, &bob)], KFeat::Plain { fee }, None);
+    let (cbc, _) = build_coinbase(&gs, &rg, &miner, REWARD + fee);
+    let b_c = block(hm + SEAL_DELAY + 1, &[cbc, t_c]);
+    check("carol spends her migrated coin in switch-mode", true, validate(&gs, &rg, &ch, &b_c), &mut pass, &mut fail);
+    apply(&mut ch, &b_c);
+
     // ---- a full block's verification time: 1 coinbase + 15 transactions 1 -> 2 ----
     {
         let mut c2 = ch.clone();
@@ -819,7 +969,7 @@ pub fn run_all() -> (usize, usize) {
     outs.sort_by_key(|o| com_bytes(&o.com));
     let total = outs.len();
     let mut all = 0;
-    for (name, w) in [("miner", &miner), ("alice", &alice), ("bob", &bob)] {
+    for (name, w) in [("miner", &miner), ("alice", &alice), ("bob", &bob), ("carol", &carol), ("dave", &dave)] {
         let fresh = Wallet::new(w.seed);
         let t = Instant::now();
         let (found, wrong) = restore(&gs, &fresh, &outs);

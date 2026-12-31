@@ -1,6 +1,6 @@
 # Switch-mode Grin, specification v5
 
-31 December 2026. This is the current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (74 of 74 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.**
+31 December 2026. This is the current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (91 of 91 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.**
 
 Changes from v4, all measured:
 - **RP2 in challenge form:** the masks `S, M_i` are recomputed by the verifier instead of being sent: proof 2,259 → **1,730 B**.
@@ -145,6 +145,22 @@ Old Pedersen outputs leave through the dormant switch rule: reveal `(C1, C2, v)`
 - **Type 1** outputs use seal, then reveal.
 
 Forged pairs made by someone who knew `log H` at creation cannot be detected per output; the defences are the cap, a cut-off height and prompt migration ([MIGRATION.md](MIGRATION.md)).
+
+**Prototyped** (`validate_migration` in `crates/switchmode`):
+- a reveal is `C ‖ C1 ‖ C2 ‖ v ‖ (c, s)`, 171 B, plus for type 2 a scheme byte and the GOTS signature (958 B in all);
+- the revealed total enters switch-mode through a kernel: `Σ new outputs − (Σv)·(H, 0) = E + o·(G, J)`;
+- the total revealed may not exceed the legacy issuance;
+- type 2 needs a GOTS signature that recovers the `skh` hashed into the output's blinding, over the kernel id, the new output ids and the legacy commitments;
+- type 1 needs a seal `H(reveal ‖ destination)` posted at least 10 blocks earlier (the delay is a parameter).
+
+Checks:
+- a thief who copies a type-2 reveal with its own key, or swaps the destination, is rejected;
+- a reveal with value + 1 is rejected;
+- migrating an output twice is rejected;
+- type 1 without a seal, or 9 blocks after it, is rejected; 10 blocks after it, it passes;
+- a thief who copies a type-1 reveal, with no seal or with a seal posted after seeing it, is rejected;
+- a forged legacy output that issuance never counted passes every per-output check but is stopped by the cap;
+- migrated coins are then spent normally, and fast sync still balances.
 
 ## 10. Measured (Rust, k256, one desktop core)
 

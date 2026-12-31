@@ -55,7 +55,7 @@ Rust, `k256`, one desktop core (AMD Ryzen 7 7800X3D, WSL), synthetic chain. Raw 
 | Inflation with a quantum computer | possible | **≈ 2⁻¹²⁴** (QROM, at 2⁶⁴ hash queries) |
 | Theft with a quantum computer | possible | **prevented** (SHA-256 second preimage) |
 
-The prototype runs **74 checks**:
+The prototype runs **91 checks**:
 - honest blocks, cut-through, kernel features (Plain, Coinbase, HeightLocked, NRD), coinbase and maturity;
 - eleven theft, redirect, replay and drop attempts by an attacker who knows every discrete log;
 - a block that balances but inflates through a negative output, stopped only by the range proof;
@@ -63,7 +63,8 @@ The prototype runs **74 checks**:
 - the GOTS wallet rules and the deterministic sweep;
 - archive checks of records against header roots, and a fast sync after pruning;
 - payments without the receiver online (a request entry paid by the sender alone; the payer cannot take it back; an entry cannot be paid twice);
-- restore from seed and type-2 migration claims.
+- migration of legacy Pedersen outputs: type 2 in one step, type 1 by seal and reveal, theft attempts on both, and the supply cap stopping a forged legacy output;
+- restore from seed.
 
 ## Honest limitations
 
@@ -87,7 +88,7 @@ A self-review of the design and what it changed: [docs/REVIEW.md](docs/REVIEW.md
 Rust stable (tested with 1.99.1). From the repository root:
 
 ```sh
-cargo test --release --locked -- --nocapture     # all 74 checks as one test
+cargo test --release --locked -- --nocapture     # all 91 checks as one test
 cargo run --release --locked --bin switchmode-checks   # the same, one line per check
 ```
 
