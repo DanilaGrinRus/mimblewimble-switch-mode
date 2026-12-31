@@ -37,8 +37,21 @@ struct Det { seed: [u8; 32], ctr: u64 }
 impl Det { fn new(tag: &[u8], parts: &[&[u8]]) -> Det { Det { seed: hs(&[&[tag].concat(), &parts.concat()]), ctr: 0 } } }
 impl Rng for Det { fn scalar(&mut self) -> Scalar { self.ctr += 1; reduce(&hs(&[b"opt2/det/v1", &self.seed, &self.ctr.to_le_bytes()])) } }
 fn kernel_det(gs: &Gens, feat: KFeat, x: &Scalar) -> Kernel3 { kernel3_create(gs, feat, x, &mut Det::new(b"opt2/kernel-nonce/v1", &[&x.to_bytes(), &feat.bytes()])) }
+/// Block weight (consensus), in Grin's unit of about 34 bytes: a spend 818 B, an output 1,849 B plus its
+/// 32-byte id in the record, a kernel 139 B plus its id. The block limit stays Grin's 40,000 (about 1.4 MB).
+const SPEND_WEIGHT: u64 = 24;
+const OUTPUT_WEIGHT: u64 = 55;
+const KERNEL_WEIGHT: u64 = 5;
+const MAX_BLOCK_WEIGHT: u64 = 40_000;
+/// Relay policy (not consensus): minimum fee = weight x ACCEPT_FEE_BASE nanogrin. A third of Grin's
+/// 500,000, so a 1 -> 2 transaction costs about what it costs today (139 x 166,666 vs 46 x 500,000).
+const ACCEPT_FEE_BASE: u64 = 1_000_000_000 / 100 / 60;
+fn body_weight(spends: usize, outputs: usize, kernels: usize) -> u64 {
+    spends as u64 * SPEND_WEIGHT + outputs as u64 * OUTPUT_WEIGHT + kernels as u64 * KERNEL_WEIGHT
+}
 /// Fee ladder of the sweep message: reserved leaf k signs only the sweep with fee SWEEP_FEES[k].
-const SWEEP_FEES: [u64; 8] = [1_000_000, 2_000_000, 5_000_000, 10_000_000, 20_000_000, 50_000_000, 100_000_000, 1_000_000_000];
+/// It starts at the relay minimum of a sweep (1 -> 1: weight 84, 13,999,944) and doubles.
+const SWEEP_FEES: [u64; 8] = [14_000_000, 28_000_000, 56_000_000, 112_000_000, 224_000_000, 448_000_000, 896_000_000, 1_792_000_000];
 const SWEEP_BASE: u64 = 1 << 40;
 
 const GP: gots::Params = gots::Params { n: 16, h: 12 };
@@ -173,10 +186,24 @@ fn sign_record(kids: &[[u8; 32]], ins: &[(&Coin, &Wallet)], out_ids: &[[u8; 32]]
 
 #[derive(Clone)]
 struct Tx { record: Record, outputs: Vec<Out4>, kernels: Vec<Kernel3>, offset: Scalar }
+impl Tx {
+    fn weight(&self) -> u64 { body_weight(self.record.spends.len(), self.outputs.len(), self.kernels.len()) }
+    /// Relay policy: the kernels' fees must cover weight x ACCEPT_FEE_BASE.
+    fn accept_fee_ok(&self) -> Result<(), String> {
+        let (fee, min) = (self.kernels.iter().map(|k| k.feat.fee()).sum::<u64>(), self.weight() * ACCEPT_FEE_BASE);
+        if fee < min { Err(format!("fee {fee} below the relay minimum {min}")) } else { Ok(()) }
+    }
+}
 #[derive(Clone)]
 struct Block { height: u64, outputs: Vec<Out4>, kernels: Vec<Kernel3>, offset: Scalar, records: Vec<Record> }
 impl Block {
     fn bytes(&self) -> usize { self.outputs.len() * OUT_BYTES + self.kernels.iter().map(|k| kernel3_ser(k).len()).sum::<usize>() + 32 + self.records.iter().map(|r| r.bytes()).sum::<usize>() }
+    /// Every spend counts, also a cut-through one: its record and signature stay in the block.
+    fn weight(&self) -> u64 { body_weight(self.records.iter().map(|r| r.spends.len()).sum(), self.outputs.len(), self.kernels.len()) }
+}
+fn check_weight(b: &Block) -> Result<(), String> {
+    let w = b.weight();
+    if w > MAX_BLOCK_WEIGHT { Err(format!("block weight {w} over {MAX_BLOCK_WEIGHT}")) } else { Ok(()) }
 }
 
 fn build_tx(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&Coin, &Wallet)], outs: &[(u64, &Wallet)], feat: KFeat, force_x: Option<Scalar>) -> (Tx, Vec<Coin>) {
@@ -246,6 +273,7 @@ fn spend_ids(r: &Record) -> Option<Vec<[u8; 32]>> {
 }
 
 fn validate(gs: &Gens, rg: &rp2::Rp2Gens, ch: &Chain, b: &Block) -> Result<(), String> {
+    check_weight(b)?;
     // all range proofs of the block in one batch
     let items: Vec<(P, P, [u8; 32], &rp2::ProofCs)> = b.outputs.iter().map(|o| (o.com.c, o.com.d, o.skh, &o.rp)).collect();
     if !rp2::verify_batch_cs(rg, &items, &mut weight) { return Err("range proof".into()); }
@@ -871,6 +899,45 @@ pub fn run_all() -> (usize, usize) {
         let tv = t.elapsed().as_secs_f64();
         check(&format!("block of 15 transactions 1 -> 2 + coinbase ({} outputs, {} B), checked in {:.1} ms", big.outputs.len(), big.bytes(), tv * 1e3), true, r, &mut pass, &mut fail);
         w.next.set(0); let _ = &mut w;
+    }
+
+    // ---- block weight and fees ----
+    {
+        let w = Wallet::new([78u8; 32]);
+        let (cbw, cw) = build_coinbase(&gs, &rg, &w, REWARD);
+        let tx_w = body_weight(1, 2, 1);
+        let fee_min = tx_w * ACCEPT_FEE_BASE;
+        let (t_ok, _) = build_tx(&gs, &rg, &[(&cw, &w)], &[(1_000_000_000, &bob), (cw.v - 1_000_000_000 - fee_min, &w)], KFeat::Plain { fee: fee_min }, None);
+        let bytes = t_ok.record.bytes() + t_ok.outputs.len() * OUT_BYTES + kernel3_ser(&t_ok.kernels[0]).len() + 32;
+        flag(&format!("weights follow bytes: a 1 -> 2 transaction weighs {tx_w} = {} B at 34 B per unit, its real size is {bytes} B", tx_w * 34),
+            (tx_w * 34).abs_diff(bytes as u64) * 100 <= bytes as u64 * 3, &mut pass, &mut fail);
+        check(&format!("relay policy: 1 -> 2 transaction with fee {fee_min} (weight {tx_w} x {ACCEPT_FEE_BASE})"), true, t_ok.accept_fee_ok(), &mut pass, &mut fail);
+        let w2 = Wallet::new([79u8; 32]);
+        let (_, cw2) = build_coinbase(&gs, &rg, &w2, REWARD);
+        let (t_low, _) = build_tx(&gs, &rg, &[(&cw2, &w2)], &[(1_000_000_000, &bob), (cw2.v - 1_000_000_000 - fee_min + 1, &w2)], KFeat::Plain { fee: fee_min - 1 }, None);
+        check("relay policy: the same with fee one nanogrin lower", false, t_low.accept_fee_ok(), &mut pass, &mut fail);
+        let (sw, _) = build_sweep(&gs, &rg, &w, &cw, 0);
+        check("relay policy: a sweep at the lowest ladder fee", true, sw.accept_fee_ok(), &mut pass, &mut fail);
+        // the limit: a coinbase (60) plus a 1 -> n transaction; 725 outputs fit, 726 do not
+        let fill = |n: usize| { let mut b = block(1, &[cbw.clone(), t_ok.clone()]); let o = b.outputs[1].clone(); while b.outputs.len() < n + 1 { b.outputs.push(o.clone()); } b };
+        let (b_in, b_over) = (fill(725), fill(726));
+        check(&format!("block weight {} (coinbase + 1 spend + 725 outputs + 2 kernels) is within the limit", b_in.weight()), true, check_weight(&b_in), &mut pass, &mut fail);
+        let r = validate(&gs, &rg, &ch, &b_over);
+        flag(&format!("block weight {} is refused before anything else is checked: {:?}", b_over.weight(), r.as_ref().err()), r.as_ref().err().map_or(false, |e| e.starts_with("block weight")), &mut pass, &mut fail);
+        let per_tx = |i: usize, o: usize| MAX_BLOCK_WEIGHT / body_weight(i, o, 1);
+        println!("CAPACITY per block: {} transactions 1 -> 2, {} of 2 -> 2 (Grin today: 869 and 851); only outputs {} ({} B), only spends {} ({} B), only kernels {} ({} B)",
+            per_tx(1, 2), per_tx(2, 2), MAX_BLOCK_WEIGHT / OUTPUT_WEIGHT, MAX_BLOCK_WEIGHT / OUTPUT_WEIGHT * (OUT_BYTES as u64 + 32),
+            MAX_BLOCK_WEIGHT / SPEND_WEIGHT, MAX_BLOCK_WEIGHT / SPEND_WEIGHT * (32 + GP.sig_bytes() as u64),
+            MAX_BLOCK_WEIGHT / KERNEL_WEIGHT, MAX_BLOCK_WEIGHT / KERNEL_WEIGHT * (139 + 32));
+        // worst-case verification of a full block, from per-item timings
+        let msg = [9u8; 32];
+        let sig = gots::sign(&probe, gots::NORMAL, &ctx, &msg);
+        let t = Instant::now(); for _ in 0..200 { assert!(gots::recover(&GP, &ctx, &msg, &sig).is_some()); }
+        let t_sp = t.elapsed().as_secs_f64() / 200.0;
+        let t = Instant::now(); for _ in 0..200 { assert!(kernel3_verify(&gs, &t_ok.kernels[0])); }
+        let t_k = t.elapsed().as_secs_f64() / 200.0;
+        println!("WORST CASE one core: a block of only spends {:.2} s ({:.0} us each), only kernels {:.2} s ({:.0} us each, not batched); only outputs from the batch timing above",
+            t_sp * (MAX_BLOCK_WEIGHT / SPEND_WEIGHT) as f64, t_sp * 1e6, t_k * (MAX_BLOCK_WEIGHT / KERNEL_WEIGHT) as f64, t_k * 1e6);
     }
 
     // ---- horizon: records pruned, fast sync from kernels and the unspent set ----

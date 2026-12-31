@@ -8,13 +8,13 @@ PASS bob spends the request payment normally: accepted
 PASS alice sweeps the change that signed the rejected duplicate: accepted
 PASS the entry paid again once the first payment is spent: consensus accepts it, so the wallet must cover it: accepted
 PASS the second payment sits on the same GOTS key as the first
-PASS without W4: after 389 candidate messages one lands on leaf 3450 again (one-time key reused)
-PASS W4: the wallet signs that message on leaf 1007 instead, and it verifies
+PASS without W4: after 4640 candidate messages one lands on leaf 2558 again (one-time key reused)
+PASS W4: the wallet signs that message on leaf 195 instead, and it verifies
 ARCHIVE 4 buckets (2 bits); the wallet asks for bucket 1 only and gets 3 records: 1 spend(s) by its key, 2 by other keys
 PASS archive filter: the reply also holds 2 spends of other keys in the same bucket, so the node cannot tell which one is the wallet's
-PASS W4 after a restore: from that bucket alone the wallet learns 1 used leaf and signs on leaf 1007 instead of 3450
-PASS without that history the restored wallet would sign on leaf 3450 = 3450 (the residual case W4 cannot cover alone)
+PASS W4 after a restore: from that bucket alone the wallet learns 1 used leaf and signs on leaf 195 instead of 2558
+PASS without that history the restored wallet would sign on leaf 2558 = 2558 (the residual case W4 cannot cover alone)
 PASS W4: a second message on a reserved leaf already used by this key is refused (wallet rule W4: this key already signed another message on that reserved leaf)
-PASS W4: the normal spend of the second payment uses leaf 1164, not 3450
+PASS W4: the normal spend of the second payment uses leaf 2347, not 2558
 PASS bob spends the second payment normally: accepted
 17 passed, 0 failed

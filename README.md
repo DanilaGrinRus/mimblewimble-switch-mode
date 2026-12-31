@@ -53,11 +53,12 @@ Rust, `k256`, one desktop core (AMD Ryzen 7 7800X3D, WSL), synthetic chain. Raw 
 | Inflation with a quantum computer | possible | **≈ 2⁻¹²⁴** (QROM, at 2⁶⁴ hash queries) |
 | Theft with a quantum computer | possible | **prevented** (SHA-256 second preimage) |
 
-The transition prototype runs **85 checks**:
+The transition prototype runs **91 checks**:
 - honest blocks, cut-through, kernel features (Plain, Coinbase, HeightLocked, NRD), coinbase and maturity;
 - eleven theft, redirect, replay and drop attempts by an attacker who knows every discrete log;
 - a block that balances but inflates through a negative output, stopped only by the range proof;
 - cheating provers hidden in batches;
+- block weight (spend 24, output 55, kernel 5, limit 40,000) and the relay fee minimum;
 - the GOTS wallet rules and the deterministic sweep;
 - archive checks of records against header roots, and a fast sync after pruning;
 - migration of legacy Pedersen outputs: type 2 in one step, type 1 by seal and reveal, theft attempts on both, and the supply cap stopping a forged legacy output;

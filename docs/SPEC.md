@@ -1,6 +1,6 @@
 # Switch-mode Grin, specification v5
 
-31 December 2026. This is the current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (85 of 85 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.**
+31 December 2026. This is the current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (91 of 91 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.**
 
 Changes from v4, all measured:
 - **RP2 in challenge form:** the masks `S, M_i` are recomputed by the verifier instead of being sent: proof 2,259 → **1,730 B**.
@@ -118,6 +118,26 @@ A normal leaf is chosen by the message, so two different normal messages for one
 - **W3.** After a restore from seed, outputs created before the restore are treated as possibly signed: their first spend is a sweep, unless the wallet has their signing history.
 - Cost: one extra transaction (≈ 2.9 KB, the sweep fee) after an abandoned transaction or a restore.
 
+### 6.4 Block weight and fees
+
+Grin counts a block by weight: input 1, output 21, kernel 3, at most 40,000. One unit is about 34 bytes (an output with its proof, 708 B, is 21). Switch-mode keeps the unit and the limit and weighs its own parts:
+
+| Part | Bytes in a block | Weight | Grin today |
+|---|---:|---:|---:|
+| Spend (body id ‖ GOTS) | 818 | **24** | 1 |
+| Output, with its 32-byte id in the record | 1,881 | **55** | 21 |
+| Kernel, with its 32-byte id in the record | 171 | **5** | 3 |
+| Block limit | ≈ 1.37 MB | **40,000** | 40,000 |
+
+- Every spend counts, also the spend of an output cut through in the same block: its record and signature stay.
+- A block over the limit is refused before anything else is checked. A coinbase (output and kernel, 60) leaves 39,940 for transactions.
+- **Capacity:** 287 transactions 1 → 2 per block (Grin today 869), 245 of 2 → 2 (851); a block of only outputs, only spends or only kernels is 1.36–1.37 MB, as today.
+- **Fees (relay policy, not consensus):** minimum fee = weight × 166,666 nanogrin, a third of Grin's 500,000. A 1 → 2 transaction weighs 139 and pays 0.0232 GRIN, as today (46 × 0.0005 = 0.023).
+- **Sweep fee ladder** (section 6.3): 0.014, 0.028, 0.056, 0.112, 0.224, 0.448, 0.896, 1.792 GRIN. The lowest is the relay minimum of a sweep (1 → 1, weight 84); a lower rung would not relay.
+- **Migration** (section 9) weighs a reveal at 5 (type 1, 171 B) or 28 (type 2, 958 B), a seal at 1 (stated here; the prototype checks migration transactions apart from blocks and does not weigh them).
+- **Worst-case check of a full block, one core (k256):** only outputs about 1.0 s (727 × 1.4 ms), only kernels 1.2 s (8,000 × 146 µs, not batched), only spends 0.03 s (1,666 × 15 µs). Batching the kernels in one multi-scalar multiplication would cut the second; not done.
+- Why not keep 869 transactions per block: that needs a limit near 120,000, blocks near 4 MB and a worst-case check near 3.5 s on one core. Grin's blocks are far from full, so the byte limit is kept; raising it later is one constant.
+
 ## 7. Guarantees
 
 | | Argument | Bound |
@@ -183,4 +203,4 @@ A wallet restores without building GOTS trees: the note and the recomputed commi
 
 ## 12. Not done
 
-Review by a cryptographer; integration into a Grin node; constant-time code; libsecp256k1 implementation and timings.
+Review by a cryptographer; integration into a Grin node; constant-time code; libsecp256k1 implementation and timings; batch verification of kernels (section 6.4).

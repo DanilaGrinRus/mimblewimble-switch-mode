@@ -5,5 +5,5 @@
 fn all_checks_pass() {
     let (pass, fail) = switchmode::run_all();
     assert_eq!(fail, 0, "{fail} checks failed");
-    assert!(pass >= 85, "only {pass} checks ran");
+    assert!(pass >= 91, "only {pass} checks ran");
 }
