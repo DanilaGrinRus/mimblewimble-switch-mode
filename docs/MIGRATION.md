@@ -40,7 +40,7 @@ So no proof about a single output can catch it. The pair really does commit to `
   - the seed restores the commitment;
   - type-1 and type-2 commitments differ, so a wallet that knows only type 1 will not find type-2 outputs.
 - Claim size: 1,733 B with Falcon-512, 3,902 B with ML-DSA-44.
-- The serialization follows secp256k1-zkp's `blind_switch`. It was later checked byte for byte against the library itself (`results/type2-vectors.txt`, see SOURCES.md).
+- The serialization follows secp256k1-zkp's `blind_switch`, as reimplemented in our project. It was later checked byte for byte against the library itself (`results/type2-vectors.txt`, see SOURCES.md).
 - Suggestion: hash a scheme identifier with the key (`skh = SHA256(scheme ‖ pk)`), so the fork can tell which signature scheme to expect.
 
 ## Prototype
