@@ -13,7 +13,7 @@
 |---|---|---|
 | **No inflation** | No accepted block creates value beyond the reward | `(C, D)` and the digit vector are perfectly binding; RP2 and the kernel proofs are statistically sound; Fiat–Shamir in the QROM (Chiesa–Manohar–Spooner Thm 8.6, Don–Fehr–Majenz–Schaffner); ≈ 2⁻¹²⁴ at 2⁶⁴ queries |
 | **No theft** | Only the owner can spend an output created under the new rules | GOTS: a valid signature must rebuild the output's key hash `skh` (SHA-256 second preimage, `n = 16`); every spend signs the kernels and the next output ids |
-| **Supply check after pruning** | A fast-syncing node detects any unspent output that history did not create | the sum of unspent outputs equals kernels + offset + reward on both halves |
+| **Supply check after pruning** | A fast-syncing node detects an unspent output that the kernels, the offset and the issued amounts do not account for | the sum of unspent outputs equals kernels + offset + reward (+ migrated total) on both halves; the reward and migrated totals come from headers checked separately. The prototype checks this sum against its own state, not from a sync from zero |
 | **Ownership beyond the horizon** | Accepted on proof of work | honest majority of hashpower over the one-week horizon, as for Grin's pruned history |
 
 ## What the design does not claim

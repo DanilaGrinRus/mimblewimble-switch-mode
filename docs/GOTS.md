@@ -11,7 +11,7 @@ In switch-mode and in switch type 2, a spend key signs essentially once: one out
 ## Design
 
 - **One-time keys per output.** A Merkle tree of `2^h` WOTS+ keys: `w = 16`, `n`-byte hashes, tweakable SHA-256 with a per-output public seed and addresses, as in XMSS and SPHINCS+.
-- **Key hash.** The output commits only to `skh = SHA256("GrinOTS/skh/v1" ‖ n ‖ h ‖ pub_seed ‖ root)`. No public key is ever published: the signature itself rebuilds the root.
+- **Key hash.** The output commits only to `skh = SHA256("GrinPQ/skh/v1" ‖ 2 ‖ n ‖ h ‖ pub_seed ‖ root)`, the type-2 RFC encoding with scheme 2 (unified on 1 January 2027). No public key is ever published: the signature itself rebuilds the root.
 - **The leaf comes from the message.** `D = SHA256("GrinOTS/msg/v1" ‖ pub_seed ‖ skh ‖ m)` gives both the leaf index and the WOTS digits. So the wallet needs no counter:
   - re-signing the same transaction gives the same signature, which is harmless;
   - a different transaction almost always uses a different leaf.

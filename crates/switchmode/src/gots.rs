@@ -50,9 +50,15 @@ fn leaf_pk(p: &Params, sk: &[u8; 32], ps: &[u8; 16], leaf: u32) -> Vec<u8> {
     for c in 0..p.len() as u16 { ends.extend(chain(p, ps, leaf, c, prf(p, sk, &addr(0, leaf, c, 0)), 0, 15)); }
     th(p, ps, &addr(1, leaf, 0, 0), &ends)
 }
+/// The 34-byte public key `n || h || pub_seed || root`, as in the type-2 RFC (scheme 2).
+pub fn public_key(p: &Params, ps: &[u8; 16], root: &[u8]) -> Vec<u8> { [&[p.n as u8, p.h as u8][..], ps, root].concat() }
+/// Scheme identifier of GOTS in the type-2 RFC.
+pub const SCHEME_ID: u8 = 2;
+/// `skh = SHA256("GrinPQ/skh/v1" || scheme_id || pk)`, the encoding of the type-2 RFC.
 fn skh_of(p: &Params, ps: &[u8; 16], root: &[u8]) -> [u8; 32] {
-    let mut h = Sha256::new(); h.update(b"GrinOTS/skh/v1"); h.update([p.n as u8, p.h as u8]); h.update(ps); h.update(root); h.finalize().into()
+    let mut h = Sha256::new(); h.update(b"GrinPQ/skh/v1"); h.update([SCHEME_ID]); h.update(public_key(p, ps, root)); h.finalize().into()
 }
+impl Key { pub fn public_key(&self) -> Vec<u8> { public_key(&self.p, &self.pub_seed, &self.tree[self.p.h as usize][0]) } }
 /// Keys of one output, derived from the wallet seed and the output index.
 pub fn keygen(p: Params, seed: &[u8; 32], idx: u64) -> Key {
     let d = |tag: &[u8]| -> [u8; 32] { let mut h = Sha256::new(); h.update(tag); h.update(seed); h.update(idx.to_le_bytes()); h.finalize().into() };

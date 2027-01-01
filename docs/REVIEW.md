@@ -58,7 +58,7 @@ The last challenge hashes `(γ, L, U, a1, a2)`, not `u_i` and `z`. That is sound
 - The prover's random values come from the RNG. If the RNG is weak, `z = s + γr` reveals `r`, and with it the value (not the coins). Derive them deterministically, as in RFC 6979.
 - Records and output ids need a commitment in the block header (an MMR root), so that syncing nodes can fetch them authentically. This is not specified.
 - `n = 16` in GOTS is NIST level 1, the same as SPHINCS+-128 and Falcon-512.
-- The type-2 RFC hashes `skh` as `tag ‖ scheme ‖ pk`, while the prototype uses GOTS's own key hash. They must be unified before any test vectors are published.
+- The type-2 RFC hashes `skh` as `tag ‖ scheme ‖ pk`, while the prototype used GOTS's own key hash. **Unified on 1 January 2027:** GOTS now uses the RFC encoding with scheme 2.
 
 ## What this changes
 

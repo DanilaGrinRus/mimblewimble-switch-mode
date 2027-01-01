@@ -23,14 +23,14 @@ So no proof about a single output can catch it. The pair really does commit to `
 2. **A time bound.** Forged pairs can exist only in outputs created after the attacker learned `h`. Requiring migration soon after the canary fires (the BIP 341 `H` bounty, see `01-No-fork-review.md` (in the [research history](https://gist.github.com/DanilaGrinRus/5c00a315ac570d8dce894256e0396bce))), and freezing legacy outputs created after the canary, limits the window to "break → canary".
 3. **A cut-off height.** Outputs created before a height at which `log H` was surely unknown can be trusted individually (8.2). Only later ones need the cap.
 
-**8.5 Ownership at migration: switch commitments of type 2 (wallet-side, no fork).** Revealing `(C1, C2)` gives `x` to a quantum adversary, who can then claim the output with a key of his own. Today's outputs therefore need commit-and-reveal. A wallet can avoid this for its future outputs by putting a post-quantum key hash into the blinding:
+**8.5 Ownership at migration: switch commitments of type 2 (wallet-side, no fork).** Revealing `(C1, C2)` gives `x` to a quantum adversary, who can then claim the output with a key of their own. Today's outputs therefore need commit-and-reveal. A wallet can avoid this for its future outputs by putting a post-quantum key hash into the blinding:
 
     type 1 (today):  r = x + SHA256(commit_bytes(vH + xG) ‖ compressed(xJ))
     type 2:          r = x + SHA256(commit_bytes(vH + xG) ‖ compressed(xJ) ‖ skh),   skh = SHA256(pq public key)
 
 - Consensus never sees this formula. Grin's proof message stores the type in byte 2, and only values 0 and 1 are used, so 2 is free.
 - A type-2 claim reveals `C1, C2, v`, a Chaum–Pedersen proof that `(C1 − vH, C2)` is a DH pair, the public key, and a signature over the destination.
-- To claim with his own key, an adversary who knows every discrete log still needs `C1' + SHA256(…‖skh')·G = C`, a 256-bit hash hit.
+- To claim with a key of their own, an adversary who knows every discrete log still needs `C1' + SHA256(…‖skh')·G = C`, a 256-bit hash hit.
 - Measured (`opt2/type2` (in the [switch-mode gist](https://gist.github.com/DanilaGrinRus/ff3d5701415bac753ae6d37a0d86c21b)), `result-type2-2026-12-31.txt` (in the gists); 20 of 20 checks pass):
   - the owner's claim is accepted;
   - redirecting it with the owner's key fails on the signature, with the thief's key on the hash link;
@@ -59,4 +59,8 @@ Checks:
 - type 1 without a seal, or 9 blocks after it, is rejected; 10 blocks after it, it passes;
 - a thief who copies a type-1 reveal, with no seal or with a seal posted after seeing it, is rejected;
 - a forged legacy output that issuance never counted passes every per-output check but is stopped by the cap;
-- migrated coins are then spent normally, and fast sync still balances.
+- migrated coins are then spent normally, and fast sync still balances;
+- a claim rebuilt from the seed alone, after losing local state, gives the same bytes: the same type-2 signature, and a type-1 reveal that matches the seal posted before;
+- a reveal that would overflow the revealed total is rejected.
+
+**Scope.** Outputs built without a switch pair (`SwitchCommitmentType::None` in Grin's keychain) are not covered: after the boundary a quantum adversary can open them to any value. They must move to a switch-pair output before it.

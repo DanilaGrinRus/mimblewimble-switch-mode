@@ -170,7 +170,7 @@ pub fn run() -> (usize, usize) {
 
     // ---- W4: the same request entry paid again after the first payment was spent ----
     // alice's change already signed the rejected duplicate (W1/W2), so she sweeps it first
-    let (t_asw, asw_coin) = build_sweep(&gs, &rg, &alice, &t_req_change(&t_req, &alice, &gs), 0);
+    let (t_asw, asw_coin) = build_sweep(&gs, &rg, &alice, &t_req_change(&t_req, &alice, &gs), 0).unwrap();
     let (cbasw, _) = build_coinbase(&gs, &rg, &miner, REWARD + SWEEP_FEES[0]);
     let b_asw = block(h + 8, &[cbasw, t_asw]);
     check("alice sweeps the change that signed the rejected duplicate", true, validate(&gs, &rg, &ch, &b_asw), &mut pass, &mut fail);

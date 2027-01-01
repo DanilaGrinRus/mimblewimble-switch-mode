@@ -1,6 +1,6 @@
 # Switch-mode Grin, specification v5
 
-1 January 2027. The current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (91 of 91 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.** The plan around it: [PLAN.md](PLAN.md). Earlier versions and the reasons behind each choice: the [research history](https://gist.github.com/DanilaGrinRus/5c00a315ac570d8dce894256e0396bce).
+1 January 2027. The current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (100 of 100 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.** The plan around it: [PLAN.md](PLAN.md). Earlier versions and the reasons behind each choice: the [research history](https://gist.github.com/DanilaGrinRus/5c00a315ac570d8dce894256e0396bce).
 
 ## Key decisions
 
@@ -79,7 +79,7 @@ The Chaum–Pedersen relations of all proofs in a block go into one multi-scalar
 
 ## 6. Ownership: GOTS spends and records
 
-**GOTS** ([GOTS.md](GOTS.md)), per output, all from `(seed, index)`: a Merkle tree of `2^12` WOTS+ one-time keys, `w = 16`, `n = 16`, tweakable SHA-256 with a 16-byte public seed. `skh = SHA256("GrinOTS/skh/v1" ‖ n ‖ h ‖ pub_seed ‖ root)`.
+**GOTS** ([GOTS.md](GOTS.md)), per output, all from `(seed, index)`: a Merkle tree of `2^12` WOTS+ one-time keys, `w = 16`, `n = 16`, tweakable SHA-256 with a 16-byte public seed. `skh = SHA256("GrinPQ/skh/v1" ‖ 2 ‖ pk)` with `pk = n ‖ h ‖ pub_seed ‖ root` (34 B): the encoding of the type-2 RFC, GOTS being scheme 2.
 - **Randomizer**, as in SPHINCS+: `R = SHA256("GrinOTS/R/v1" ‖ sk_seed ‖ class ‖ len_le32(ctx) ‖ ctx ‖ m)[0..16]`. It is deterministic, but unknown to whoever chose part of `m`.
 - Digest `SHA256("GrinOTS/msg/v3" ‖ class ‖ R ‖ pub_seed ‖ len_le32(ctx) ‖ ctx ‖ m)`; its first 16 bytes give the WOTS digits. `ctx` is the spent output's **body id**.
 - **Leaves.** Leaves 0..7 are reserved: leaf `k` signs only the wallet's deterministic sweep message of fee level `k`. A normal message gets leaf `8 + (digest bytes 16..20 mod 4,088)`. The verifier derives the class from the leaf and checks it.
@@ -122,6 +122,8 @@ A normal leaf is chosen by the message, so two different normal messages for one
 - **W1.** At most one normal message per output. Re-signing the same message is harmless (same signature).
 - **W2.** If a signed transaction is abandoned (not mined, cancelled, rejected), the output is spent only by its **sweep**: one input, one output back to the same wallet, kernel secret, output index, note and fee all derived from `(seed, output index, fee level k)`, signed on reserved leaf `k`. However often it is rebuilt, it is the same message.
 - **W3.** After a restore from seed, outputs created before the restore are treated as possibly signed: their first spend is a sweep, unless the wallet has their signing history.
+- **Sweep index.** The sweep output's index is `SHA256("opt2/sweep/idx/v2" ‖ seed ‖ old index ‖ k)[0..8]`, so chains of sweeps never run out of range and each sweep gets a new key.
+- **Dust.** An output worth no more than the lowest sweep fee (0.014 GRIN) cannot be swept. A wallet restored without history leaves it, or spends it normally at the 2⁻¹² risk above if the user accepts it.
 - Cost: one extra transaction (≈ 2.9 KB, the sweep fee) after an abandoned transaction or a restore.
 
 ### 6.4 Block weight and fees
@@ -137,10 +139,10 @@ Grin counts a block by weight: input 1, output 21, kernel 3, at most 40,000. One
 
 - Every spend counts, also the spend of an output cut through in the same block: its record and signature stay.
 - A block over the limit is refused before anything else is checked. A coinbase (output and kernel, 60) leaves 39,940 for transactions.
-- **Capacity:** 287 transactions 1 → 2 per block (Grin today 869), 245 of 2 → 2 (851); a block of only outputs, only spends or only kernels is 1.36–1.37 MB, as today.
+- **Capacity:** 287 transactions 1 → 2 per block (Grin today 869), 245 of 2 → 2 (850), counting the coinbase in both; a block of only outputs, only spends or only kernels is 1.36–1.37 MB, as today.
 - **Fees (relay policy, not consensus):** minimum fee = weight × 166,666 nanogrin, a third of Grin's 500,000. A 1 → 2 transaction weighs 139 and pays 0.0232 GRIN, as today (46 × 0.0005 = 0.023).
 - **Sweep fee ladder** (section 6.3): 0.014, 0.028, 0.056, 0.112, 0.224, 0.448, 0.896, 1.792 GRIN. The lowest is the relay minimum of a sweep (1 → 1, weight 84); a lower rung would not relay.
-- **Migration** (section 9): a reveal weighs 5 (type 1, 171 B) or 28 (type 2, 958 B), a seal 1.
+- **Migration** (section 9): a reveal weighs 5 (type 1, 171 B) or 28 (type 2, 958 B), a seal 1. The prototype enforces the limit on a migration transaction alone, not yet on a block that mixes it with ordinary transactions.
 - **Worst-case check of a full block, one core (k256):** only outputs ≈ 1.0 s, only kernels ≈ 1.2 s (not batched), only spends ≈ 0.03 s.
 
 ## 7. Guarantees
@@ -154,8 +156,10 @@ Grin counts a block by weight: input 1, output 21, kernel 3, at most 40,000. One
 ## 8. Wallet: restore from seed
 
 - `r = H256("opt2/blind/v1" ‖ seed ‖ index)`; GOTS keys from `(seed, index)`; view key `SHA256("opt2/view/v1" ‖ seed)`.
+- **The index is a random 64-bit number**, chosen when the output is made and kept in its note (a sweep's or a migration's index is derived, as in sections 6.3 and 9). A wallet keeps no counter, so a wallet restored from seed never hands out the index of an earlier output, spent or not, and never reuses its GOTS key. A collision needs about 2³² outputs of one wallet.
 - `note = ((value_le64 ‖ index_le64) ⊕ stream[0..16]) ‖ stream[16..20]`, `stream = SHA256("opt2/note/v5" ‖ view ‖ C ‖ D)`. A 4-byte tag lets one in 2³² foreign outputs through to the confirmation step.
-- A wallet scans with the view key, decrypts, and confirms by recomputing `C, D` and `skh`.
+- A wallet scans with the view key, decrypts, and confirms by recomputing `C, D` and `skh`. Every output it finds is marked for W3 (its first spend is a sweep), so the restored wallet is ready to use.
+- A restore without key trees (section 10) skips the `skh` check: its finds are provisional until the first spend builds the tree.
 
 ## 9. Legacy outputs
 
@@ -170,7 +174,11 @@ Rules:
 - the revealed total enters switch-mode through a kernel: `Σ new outputs − (Σv)·(H, 0) = E + o·(G, J)`;
 - the total revealed may not exceed the legacy issuance;
 - type 2 needs a GOTS signature that recovers the `skh` hashed into the output's blinding, over the kernel id, the new output ids and the legacy commitments;
-- type 1 needs a seal `H(reveal ‖ destination)` posted at least `D` blocks earlier (10 in the prototype).
+- type 1 needs a seal `H(reveal ‖ destination)` posted at least `D` blocks earlier (10 in the prototype);
+- the claim is deterministic: the destination index, the kernel secret and the proof nonce come from the seeds and the legacy commitments. A wallet that lost its local state rebuilds the same message, the same type-2 signature, and a type-1 reveal that matches the seal it posted;
+- sums are checked for overflow.
+
+**Scope.** The rule covers outputs whose blinding has a switch pair (types 1 and 2). Grin's keychain can also build outputs without one (`SwitchCommitmentType::None`, `C = x·G + v·H`). Against a quantum adversary such an output opens to any value, so it cannot migrate after the boundary: it must move to a switch-pair output while discrete logs still hold. How many exist on chain was not checked.
 
 ## 10. Measured (Rust, k256, one desktop core)
 
@@ -199,4 +207,4 @@ A wallet restores without building GOTS trees: the note and the recomputed commi
 
 ## 12. Not done
 
-Review by a cryptographer; integration into a Grin node; constant-time code; libsecp256k1 implementation and timings; batch verification of kernels (section 6.4).
+Review by a cryptographer; integration into a Grin node; constant-time code; libsecp256k1 implementation and timings; batch verification of kernels (section 6.4); migration transactions inside ordinary blocks; a wallet for legacy outputs without a switch pair.

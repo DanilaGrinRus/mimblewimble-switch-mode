@@ -25,7 +25,7 @@ use switchmode_core::wallet;
 use switchmode_core::*;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
@@ -52,7 +52,6 @@ fn body_weight(spends: usize, outputs: usize, kernels: usize) -> u64 {
 /// Fee ladder of the sweep message: reserved leaf k signs only the sweep with fee SWEEP_FEES[k].
 /// It starts at the relay minimum of a sweep (1 -> 1: weight 84, 13,999,944) and doubles.
 const SWEEP_FEES: [u64; 8] = [14_000_000, 28_000_000, 56_000_000, 112_000_000, 224_000_000, 448_000_000, 896_000_000, 1_792_000_000];
-const SWEEP_BASE: u64 = 1 << 40;
 
 const GP: gots::Params = gots::Params { n: 16, h: 12 };
 const REWARD: u64 = 60_000_000_000;
@@ -100,12 +99,12 @@ fn out_ser(o: &Out4) -> Vec<u8> {
 ///      a different message on a used leaf: a normal message moves to a free leaf by a counter in
 ///      the randomizer, a sweep on a used reserved leaf is refused. A restored wallet learns used
 ///      leaves from the records within the horizon.
-struct Wallet { seed: [u8; 32], view: [u8; 32], next: Cell<u64>, keys: RefCell<HashMap<u64, std::rc::Rc<gots::Key>>>,
+struct Wallet { seed: [u8; 32], view: [u8; 32], keys: RefCell<HashMap<u64, std::rc::Rc<gots::Key>>>,
     signed: RefCell<HashMap<(u64, [u8; 32]), [u8; 32]>>, unknown: RefCell<HashSet<u64>>,
     /// W4: per key index, leaf -> hash of (output body, message) it signed
     used: RefCell<HashMap<u64, HashMap<u32, [u8; 32]>>> }
 impl Wallet {
-    fn new(seed: [u8; 32]) -> Self { Wallet { seed, view: wallet::view_key(&seed), next: Cell::new(0), keys: RefCell::new(HashMap::new()), signed: RefCell::new(HashMap::new()), unknown: RefCell::new(HashSet::new()), used: RefCell::new(HashMap::new()) } }
+    fn new(seed: [u8; 32]) -> Self { Wallet { seed, view: wallet::view_key(&seed), keys: RefCell::new(HashMap::new()), signed: RefCell::new(HashMap::new()), unknown: RefCell::new(HashSet::new()), used: RefCell::new(HashMap::new()) } }
     /// W1-W3 for a normal message.
     fn may_sign(&self, idx: u64, body: &[u8; 32], msg: &[u8; 32]) -> Result<(), String> {
         if self.unknown.borrow().contains(&idx) { return Err("wallet rule W3: output from before the restore, sweep it first".into()); }
@@ -135,8 +134,13 @@ impl Wallet {
 struct Coin { com: Com, r: Scalar, v: u64, idx: u64, features: u8, note: [u8; NOTE_BYTES] }
 impl Coin { fn body(&self) -> [u8; 32] { body_id(self.features, &self.com, &self.note) } }
 
+/// A new output gets a random 64-bit key index, kept in its note. A wallet needs no counter, so
+/// a wallet restored from seed cannot hand out an index again (a collision needs ~2^32 outputs).
 fn make_output(gs: &Gens, rg: &rp2::Rp2Gens, w: &Wallet, v: u64, features: u8) -> (Out4, Coin) {
-    let idx = w.next.get(); w.next.set(idx + 1);
+    make_output_at(gs, rg, w, v, features, rand::rngs::OsRng.next_u64())
+}
+fn idx_of(h: &[u8; 32]) -> u64 { u64::from_le_bytes(h[..8].try_into().unwrap()) }
+fn make_output_at(gs: &Gens, rg: &rp2::Rp2Gens, w: &Wallet, v: u64, features: u8, idx: u64) -> (Out4, Coin) {
     let r = wallet::blind(&w.seed, idx);
     let skh = w.key(idx).skh;
     let (c, d, rp) = rp2::prove_cs(rg, v, &r, &skh, &mut rand::rngs::OsRng);
@@ -210,7 +214,9 @@ fn build_tx(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&Coin, &Wallet)], outs: &[(u64
     try_build_tx(gs, rg, ins, outs, feat, force_x, true).unwrap()
 }
 fn try_build_tx(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&Coin, &Wallet)], outs: &[(u64, &Wallet)], feat: KFeat, force_x: Option<Scalar>, rules: bool) -> Result<(Tx, Vec<Coin>), String> {
-    assert_eq!(ins.iter().map(|(c, _)| c.v).sum::<u64>(), outs.iter().map(|(v, _)| *v).sum::<u64>() + feat.fee());
+    let vin = ins.iter().try_fold(0u64, |a, (c, _)| a.checked_add(c.v)).ok_or("amount overflow")?;
+    let vout = outs.iter().map(|(v, _)| *v).chain([feat.fee()]).try_fold(0u64, |a, v| a.checked_add(v)).ok_or("amount overflow")?;
+    if vin != vout { return Err(format!("inputs {vin} != outputs + fee {vout}")); }
     let (mut outputs, mut coins) = (vec![], vec![]);
     for (v, w) in outs { let (o, c) = make_output(gs, rg, w, *v, OUT_PLAIN); outputs.push(o); coins.push(c); }
     let blinds = coins.iter().fold(Scalar::ZERO, |a, c| a + c.r) - ins.iter().fold(Scalar::ZERO, |a, (c, _)| a + c.r);
@@ -222,9 +228,12 @@ fn try_build_tx(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&Coin, &Wallet)], outs: &[
 }
 /// The sweep of one output at fee level k: one input, one output to the same wallet, every part
 /// derived from (seed, output index, k), so it is the same message however often it is built.
-fn build_sweep(gs: &Gens, rg: &rp2::Rp2Gens, w: &Wallet, c: &Coin, k: u8) -> (Tx, Coin) {
-    let fee = SWEEP_FEES[k as usize];
-    let idx = SWEEP_BASE + c.idx * 8 + k as u64;
+/// The new index is a hash, not arithmetic on the old one: chains of sweeps never run out of range.
+/// An output worth no more than the fee cannot be swept (the wallet reports it as dust).
+fn build_sweep(gs: &Gens, rg: &rp2::Rp2Gens, w: &Wallet, c: &Coin, k: u8) -> Result<(Tx, Coin), String> {
+    let fee = *SWEEP_FEES.get(k as usize).ok_or("sweep fee level out of range")?;
+    if c.v <= fee { return Err(format!("dust: value {} is not above the sweep fee {fee}", c.v)); }
+    let idx = idx_of(&hs(&[b"opt2/sweep/idx/v2", &w.seed, &c.idx.to_le_bytes(), &[k]]));
     let r = wallet::blind(&w.seed, idx);
     let v = c.v - fee;
     let skh = w.key(idx).skh;
@@ -234,8 +243,8 @@ fn build_sweep(gs: &Gens, rg: &rp2::Rp2Gens, w: &Wallet, c: &Coin, k: u8) -> (Tx
     let out = Out4 { features: OUT_PLAIN, com, rp, skh, note };
     let x = reduce(&hs(&[b"opt2/sweep/x/v1", &w.seed, &c.idx.to_le_bytes(), &[k]]));
     let kernel = kernel_det(gs, KFeat::Plain { fee }, &x);
-    let record = sign_record(&[kernel_id(&kernel)], &[(c, w)], &[out_id(&out)], k, true).unwrap();
-    (Tx { record, outputs: vec![out], kernels: vec![kernel], offset: r - c.r - x }, Coin { com, r, v, idx, features: OUT_PLAIN, note })
+    let record = sign_record(&[kernel_id(&kernel)], &[(c, w)], &[out_id(&out)], k, true)?;
+    Ok((Tx { record, outputs: vec![out], kernels: vec![kernel], offset: r - c.r - x }, Coin { com, r, v, idx, features: OUT_PLAIN, note }))
 }
 fn build_coinbase(gs: &Gens, rg: &rp2::Rp2Gens, w: &Wallet, value: u64) -> (Tx, Coin) {
     let (o, c) = make_output(gs, rg, w, value, OUT_COINBASE);
@@ -374,21 +383,32 @@ fn flag(name: &str, cond: bool, pass: &mut usize, fail: &mut usize) {
 
 /// Restore without key trees: the note and the recomputed commitment identify the wallet's
 /// outputs; a GOTS tree is built only when an output is spent.
+/// Both restores leave the wallet ready to use: every output found is marked for W3 (its first
+/// spend is a sweep). New outputs take random indices, so no counter has to be rebuilt.
+/// The fast one does not build key trees, so it does not check `skh`: its finds are provisional
+/// until the first spend builds the tree (a wrong `skh` would need a forged note and commitment).
 fn restore_fast(gs: &Gens, w: &Wallet, outs: &[Out4]) -> (Vec<(u64, u64)>, usize) {
     let (mut found, mut wrong) = (vec![], 0);
     for o in outs {
         if let Some((v, idx)) = note_open5(&w.view, &o.com, &o.note) {
-            if commit(gs, v, &wallet::blind(&w.seed, idx)) == o.com { found.push((v, idx)); } else { wrong += 1; }
+            if commit(gs, v, &wallet::blind(&w.seed, idx)) == o.com { found.push((v, idx)); w.unknown.borrow_mut().insert(idx); } else { wrong += 1; }
         }
     }
     (found, wrong)
 }
 fn restore(gs: &Gens, w: &Wallet, outs: &[Out4]) -> (Vec<(u64, u64)>, usize) {
+    let (coins, wrong) = restore_coins(gs, w, outs);
+    (coins.iter().map(|c| (c.v, c.idx)).collect(), wrong)
+}
+fn restore_coins(gs: &Gens, w: &Wallet, outs: &[Out4]) -> (Vec<Coin>, usize) {
     let (mut found, mut wrong) = (vec![], 0);
     for o in outs {
         if let Some((v, idx)) = note_open5(&w.view, &o.com, &o.note) {
-            let ok = commit(gs, v, &wallet::blind(&w.seed, idx)) == o.com && w.key(idx).skh == o.skh;
-            if ok { found.push((v, idx)); } else { wrong += 1; }
+            let r = wallet::blind(&w.seed, idx);
+            if commit(gs, v, &r) == o.com && w.key(idx).skh == o.skh {
+                w.unknown.borrow_mut().insert(idx);
+                found.push(Coin { com: o.com, r, v, idx, features: o.features, note: o.note });
+            } else { wrong += 1; }
         }
     }
     (found, wrong)
@@ -432,6 +452,10 @@ struct Reveal { c: P, c1: P, c2: P, v: u64, cp_c: Scalar, cp_s: Scalar, sig: Opt
 impl Reveal { fn bytes(&self) -> usize { 33 * 3 + 8 + 64 + self.sig.as_ref().map_or(0, |s| 1 + s.len()) } }
 #[derive(Clone)]
 struct MigTx { reveals: Vec<Reveal>, outputs: Vec<Out4>, kernel: Kernel3, offset: Scalar }
+/// Weights of section 6.4: a reveal 5 (type 1) or 28 (type 2), each output 55, the kernel 5.
+const REVEAL1_WEIGHT: u64 = 5;
+const REVEAL2_WEIGHT: u64 = 28;
+impl MigTx { fn weight(&self) -> u64 { self.reveals.iter().map(|r| if r.sig.is_some() { REVEAL2_WEIGHT } else { REVEAL1_WEIGHT }).sum::<u64>() + self.outputs.len() as u64 * OUTPUT_WEIGHT + KERNEL_WEIGHT } }
 fn mig_msg(kid: &[u8; 32], out_ids: &[[u8; 32]], cs: &[P]) -> [u8; 32] {
     let mut h = Sha256::new(); h.update(b"opt2/migrate/v1"); h.update(kid);
     h.update((out_ids.len() as u32).to_le_bytes()); for o in out_ids { h.update(o); }
@@ -443,17 +467,21 @@ fn seal_of(r: &Reveal, msg: &[u8; 32]) -> [u8; 32] {
 }
 /// The owner moves legacy coins into one switch-mode output of `to`. Returns the transaction and,
 /// for type-1 inputs, the seals to post first.
+/// Deterministic: the output index, the kernel secret and the proof nonces come from the seeds and
+/// the legacy commitments, so a rebuild after losing local state gives the same message, the same
+/// type-2 signature and a reveal that matches the type-1 seal already posted.
 fn build_migration(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&LegacyCoin, &Wallet)], to: &Wallet) -> (MigTx, Coin, Vec<[u8; 32]>) {
-    let total: u64 = ins.iter().map(|(c, _)| c.v).sum();
-    let (out, coin) = make_output(gs, rg, to, total, OUT_PLAIN);
-    let x = Os.scalar();
-    let kernel = kernel_det(gs, KFeat::Plain { fee: 0 }, &x);
+    let total: u64 = ins.iter().try_fold(0u64, |a, (c, _)| a.checked_add(c.v)).expect("legacy total overflows u64");
     let cs: Vec<P> = ins.iter().map(|(c, _)| c.c).collect();
+    let cs_bytes: Vec<u8> = cs.iter().flat_map(|c| compressed(c)).collect();
+    let (out, coin) = make_output_at(gs, rg, to, total, OUT_PLAIN, idx_of(&hs(&[b"opt2/migrate/idx/v1", &to.seed, &cs_bytes])));
+    let x = reduce(&hs(&[b"opt2/migrate/x/v1", &ins[0].1.seed, &cs_bytes, &out_id(&out)]));
+    let kernel = kernel_det(gs, KFeat::Plain { fee: 0 }, &x);
     let msg = mig_msg(&kernel_id(&kernel), &[out_id(&out)], &cs);
     let mut seals = vec![];
     let reveals = ins.iter().map(|(lc, w)| {
         let (c1, c2) = (gs.g * lc.x + gs.h * Scalar::from(lc.v), gs.j * lc.x);
-        let wn = Os.scalar();
+        let wn = reduce(&hs(&[b"opt2/migrate/cp/v1", &w.seed, &compressed(&lc.c), &msg]));
         let cc = cp_challenge(&lc.c, &(c1 - gs.h * Scalar::from(lc.v)), &c2, &(gs.g * wn), &(gs.j * wn), lc.v);
         let mut rv = Reveal { c: lc.c, c1, c2, v: lc.v, cp_c: cc, cp_s: wn + cc * lc.x, sig: None };
         if lc.kind == 2 { rv.sig = Some(gots::sign(&w.key(lc.idx), gots::NORMAL, &compressed(&lc.c), &msg)); } else { seals.push(seal_of(&rv, &msg)); }
@@ -462,6 +490,7 @@ fn build_migration(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&LegacyCoin, &Wallet)],
     (MigTx { reveals, outputs: vec![out], kernel, offset: coin.r - x }, coin, seals)
 }
 fn validate_migration(gs: &Gens, rg: &rp2::Rp2Gens, ch: &Chain, height: u64, m: &MigTx) -> Result<(), String> {
+    if m.weight() > MAX_BLOCK_WEIGHT { return Err(format!("migration weight {} over {MAX_BLOCK_WEIGHT}", m.weight())); }
     let items: Vec<(P, P, [u8; 32], &rp2::ProofCs)> = m.outputs.iter().map(|o| (o.com.c, o.com.d, o.skh, &o.rp)).collect();
     if !rp2::verify_batch_cs(rg, &items, &mut weight) { return Err("range proof".into()); }
     if !kernel3_verify(gs, &m.kernel) { return Err("kernel".into()); }
@@ -492,9 +521,9 @@ fn validate_migration(gs: &Gens, rg: &rp2::Rp2Gens, ch: &Chain, height: u64, m: 
                 }
             }
         }
-        total += r.v;
+        total = total.checked_add(r.v).ok_or("revealed total overflows")?;
     }
-    if ch.revealed + total > ch.legacy_supply { return Err("supply cap: revealed total would exceed legacy issuance".into()); }
+    if ch.revealed.checked_add(total).map_or(true, |t| t > ch.legacy_supply) { return Err("supply cap: revealed total would exceed legacy issuance".into()); }
     let lhs = m.outputs.iter().fold(Com::ZERO, |a, o| a.add(&o.com)).sub(&Com { c: gs.h * Scalar::from(total), d: P::IDENTITY });
     let rhs = m.kernel.excess.add(&Com { c: gs.g * m.offset, d: gs.j * m.offset });
     if lhs != rhs { return Err("balance".into()); }
@@ -792,8 +821,8 @@ pub fn run_all() -> (usize, usize) {
     // alice's change was signed in the rejected inflating transaction; a new normal spend is refused
     let r = try_build_tx(&gs, &rg, &[(&ac, &alice)], &[(ac.v - fee, &bob)], KFeat::Plain { fee }, None, true);
     flag(&format!("W1/W2: a second, different normal spend of the same output is refused by the wallet ({})", r.as_ref().err().map(|e| e.as_str()).unwrap_or("signed!")), r.is_err(), &mut pass, &mut fail);
-    let (sw1, sw_coin) = build_sweep(&gs, &rg, &alice, &ac, 2);
-    let (sw2, _) = build_sweep(&gs, &rg, &alice, &ac, 2);
+    let (sw1, sw_coin) = build_sweep(&gs, &rg, &alice, &ac, 2).unwrap();
+    let (sw2, _) = build_sweep(&gs, &rg, &alice, &ac, 2).unwrap();
     let same = sw1.record.spends[0].sig == sw2.record.spends[0].sig && sw1.record.out_ids == sw2.record.out_ids
         && kernel3_ser(&sw1.kernels[0]) == kernel3_ser(&sw2.kernels[0]) && sw1.offset == sw2.offset;
     flag("sweep built twice: identical record, signature, kernel and offset", same, &mut pass, &mut fail);
@@ -805,16 +834,12 @@ pub fn run_all() -> (usize, usize) {
     apply(&mut ch, &b_sw);
     // restore: outputs from before the restore must be swept before a normal spend
     let alice_r = Wallet::new(alice.seed);
-    let mut mine = vec![];
-    for e in ch.utxo.values() { if let Some((v, idx)) = note_open5(&alice_r.view, &e.out.com, &e.out.note) {
-        mine.push(Coin { com: e.out.com, r: wallet::blind(&alice_r.seed, idx), v, idx, features: e.out.features, note: e.out.note });
-        alice_r.unknown.borrow_mut().insert(idx);
-    } }
-    alice_r.next.set(1000);
+    let outs_now: Vec<Out4> = ch.utxo.values().map(|e| e.out.clone()).collect();
+    let (mine, _) = restore_coins(&gs, &alice_r, &outs_now); // marks every output found for W3
     let old = mine.iter().find(|c| c.idx != sw_coin.idx).unwrap().clone();
     let r = try_build_tx(&gs, &rg, &[(&old, &alice_r)], &[(old.v - fee, &bob)], KFeat::Plain { fee }, None, true);
     flag(&format!("W3: after a restore, a normal spend of an older output is refused ({})", r.as_ref().err().map(|e| e.as_str()).unwrap_or("signed!")), r.is_err(), &mut pass, &mut fail);
-    let (sw3, sw3_coin) = build_sweep(&gs, &rg, &alice_r, &old, 0);
+    let (sw3, sw3_coin) = build_sweep(&gs, &rg, &alice_r, &old, 0).unwrap();
     let (cb8, _) = build_coinbase(&gs, &rg, &miner, REWARD + SWEEP_FEES[0]);
     let b_sw3 = block(h + 4, &[cb8, sw3]);
     check("W3: the restored wallet sweeps it", true, validate(&gs, &rg, &ch, &b_sw3), &mut pass, &mut fail);
@@ -898,7 +923,85 @@ pub fn run_all() -> (usize, usize) {
         let r = validate(&gs, &rg, &c2, &big);
         let tv = t.elapsed().as_secs_f64();
         check(&format!("block of 15 transactions 1 -> 2 + coinbase ({} outputs, {} B), checked in {:.1} ms", big.outputs.len(), big.bytes(), tv * 1e3), true, r, &mut pass, &mut fail);
-        w.next.set(0); let _ = &mut w;
+    }
+
+    // ---- wallet edge cases from the independent review of 1 January 2027 ----
+    {
+        // the key hash is the type-2 RFC's, the review's vector for the same public key
+        let k = gots::keygen(GP, &[41u8; 32], 0);
+        let pk = k.public_key();
+        let rfc = hs(&[b"GrinPQ/skh/v1", &[gots::SCHEME_ID], &pk]);
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        flag(&format!("GOTS key hash = SHA256(\"GrinPQ/skh/v1\" || 2 || pk) of the RFC: {}", hex(&k.skh)),
+            pk.len() == 34 && rfc == k.skh && hex(&pk) == "100c0e3202fabefac909e901a7385e4cc2e4395d583290121a32330038a729b3b81c"
+            && hex(&k.skh) == "071206aecbe0562e8554903a6d5d7261140c357837ffcd13e24ed4dac6923f0a", &mut pass, &mut fail);
+        // restore leaves a usable wallet: the next output does not repeat a key, old ones are marked W3
+        let w = Wallet::new([33u8; 32]);
+        let mut c3 = Chain::default();
+        let (b1, _) = build_coinbase(&gs, &rg, &w, REWARD);
+        let b = block(1, &[b1]); validate(&gs, &rg, &c3, &b).unwrap(); apply(&mut c3, &b);
+        let fresh = Wallet::new(w.seed);
+        let (found, _) = restore(&gs, &fresh, &b.outputs);
+        let (b2, _) = build_coinbase(&gs, &rg, &fresh, REWARD);
+        let marked = found.len() == 1 && fresh.unknown.borrow().contains(&found[0].1);
+        check(&format!("after a restore the next coinbase of the same seed is accepted, the found output is marked for W3 ({marked})"),
+            true, if marked { validate(&gs, &rg, &c3, &block(2, &[b2])) } else { Err("not marked".into()) }, &mut pass, &mut fail);
+        // a sweep needs a value above its fee: fee - 1 and fee are dust, fee + 1 sweeps to 1 nanogrin
+        let (cbm, mut mcoin) = build_coinbase(&gs, &rg, &miner, REWARD);
+        let mut c4 = Chain::default();
+        let b = block(1, &[cbm]); validate(&gs, &rg, &c4, &b).unwrap(); apply(&mut c4, &b);
+        let f0 = SWEEP_FEES[0];
+        let fee = body_weight(1, 4, 1) * ACCEPT_FEE_BASE;
+        let (t, cs) = build_tx(&gs, &rg, &[(&mcoin, &miner)], &[(f0 - 1, &w), (f0, &w), (f0 + 1, &w), (mcoin.v - 3 * f0 - fee, &miner)], KFeat::Plain { fee }, None);
+        let (cb, _) = build_coinbase(&gs, &rg, &miner, REWARD + fee);
+        let b = block(1 + COINBASE_MATURITY, &[cb, t]); validate(&gs, &rg, &c4, &b).unwrap(); apply(&mut c4, &b);
+        mcoin = cs[3].clone();
+        let (e1, e2) = (build_sweep(&gs, &rg, &w, &cs[0], 0).err(), build_sweep(&gs, &rg, &w, &cs[1], 0).err());
+        flag(&format!("sweep of {} and of {} nanogrin (fee {f0}) refused: {:?}", f0 - 1, f0, e2), e1.is_some() && e2.is_some(), &mut pass, &mut fail);
+        let (sw, after) = build_sweep(&gs, &rg, &w, &cs[2], 0).unwrap();
+        let (cb, _) = build_coinbase(&gs, &rg, &miner, REWARD + f0);
+        check(&format!("sweep of {} nanogrin leaves {} and is accepted", f0 + 1, after.v), true, validate(&gs, &rg, &c4, &block(2 + COINBASE_MATURITY, &[cb, sw])), &mut pass, &mut fail);
+        let big = Coin { v: u64::MAX, ..mcoin.clone() };
+        let r = try_build_tx(&gs, &rg, &[(&big, &miner)], &[(u64::MAX, &w), (1, &w)], KFeat::Plain { fee: 0 }, None, true);
+        flag(&format!("amounts that overflow u64 are refused by the builder ({:?})", r.as_ref().err()), r.is_err(), &mut pass, &mut fail);
+        // ten sweeps in a row, each after a fresh restore: every index new, every block accepted
+        let w2 = Wallet::new([38u8; 32]);
+        let mut c5 = Chain::default();
+        let (base, mut coin) = build_coinbase(&gs, &rg, &w2, REWARD);
+        let b = block(1, &[base]); validate(&gs, &rg, &c5, &b).unwrap(); apply(&mut c5, &b);
+        let (mut idxs, mut ok) = (HashSet::from([coin.idx]), true);
+        for i in 1..=10u64 {
+            let fresh = Wallet::new(w2.seed);
+            let outs: Vec<Out4> = c5.utxo.values().map(|e| e.out.clone()).collect();
+            let (mine, _) = restore_coins(&gs, &fresh, &outs);
+            ok &= mine.len() == 1 && mine[0].idx == coin.idx;
+            let (sw, next) = build_sweep(&gs, &rg, &fresh, &mine[0], 0).unwrap();
+            let (cb, _) = build_coinbase(&gs, &rg, &miner, REWARD + SWEEP_FEES[0]);
+            let b = block(i + COINBASE_MATURITY, &[cb, sw]);
+            ok &= idxs.insert(next.idx) && validate(&gs, &rg, &c5, &b).is_ok();
+            apply(&mut c5, &b); coin = next;
+        }
+        flag("ten sweeps, each after a fresh restore: ten new indices, ten blocks accepted", ok, &mut pass, &mut fail);
+        // a migration rebuilt from the seed alone gives the same bytes
+        for kind in [2u8, 1] {
+            let (w, fresh) = (Wallet::new([34u8; 32]), Wallet::new([34u8; 32]));
+            let mut cm = Chain::default();
+            let old = legacy_make(&gs, &w, LEGACY_BASE + 10 + kind as u64, REWARD, kind);
+            cm.legacy.insert(compressed(&old.c).to_vec()); cm.legacy_supply = old.v;
+            let (t, _, seals) = build_migration(&gs, &rg, &[(&old, &w)], &w);
+            for s in seals { cm.seals.insert(s, 1); }
+            let (t2, _, _) = build_migration(&gs, &rg, &[(&old, &fresh)], &fresh);
+            let same = out_id(&t.outputs[0]) == out_id(&t2.outputs[0]) && kernel_id(&t.kernel) == kernel_id(&t2.kernel)
+                && t.reveals[0].sig == t2.reveals[0].sig && t.reveals[0].cp_s == t2.reveals[0].cp_s && t.offset == t2.offset;
+            let r = validate_migration(&gs, &rg, &cm, 1 + SEAL_DELAY, &t2);
+            check(&format!("type {kind} migration rebuilt from the seed alone: same output, kernel, proof{}; passes against the old state (same bytes: {same})",
+                if kind == 2 { " and signature" } else { " and seal" }), true, if same { r } else { Err("rebuild differs".into()) }, &mut pass, &mut fail);
+        }
+        let old = legacy_make(&gs, &w, LEGACY_BASE + 20, REWARD, 2);
+        let mut cm = Chain::default();
+        cm.legacy.insert(compressed(&old.c).to_vec()); cm.legacy_supply = u64::MAX; cm.revealed = u64::MAX - 1;
+        let (t, _, _) = build_migration(&gs, &rg, &[(&old, &w)], &w);
+        check("supply cap: a reveal that would overflow the revealed total", false, validate_migration(&gs, &rg, &cm, 1, &t), &mut pass, &mut fail);
     }
 
     // ---- block weight and fees ----
@@ -916,7 +1019,7 @@ pub fn run_all() -> (usize, usize) {
         let (_, cw2) = build_coinbase(&gs, &rg, &w2, REWARD);
         let (t_low, _) = build_tx(&gs, &rg, &[(&cw2, &w2)], &[(1_000_000_000, &bob), (cw2.v - 1_000_000_000 - fee_min + 1, &w2)], KFeat::Plain { fee: fee_min - 1 }, None);
         check("relay policy: the same with fee one nanogrin lower", false, t_low.accept_fee_ok(), &mut pass, &mut fail);
-        let (sw, _) = build_sweep(&gs, &rg, &w, &cw, 0);
+        let (sw, _) = build_sweep(&gs, &rg, &w, &cw, 0).unwrap();
         check("relay policy: a sweep at the lowest ladder fee", true, sw.accept_fee_ok(), &mut pass, &mut fail);
         // the limit: a coinbase (60) plus a 1 -> n transaction; 725 outputs fit, 726 do not
         let fill = |n: usize| { let mut b = block(1, &[cbw.clone(), t_ok.clone()]); let o = b.outputs[1].clone(); while b.outputs.len() < n + 1 { b.outputs.push(o.clone()); } b };
@@ -924,8 +1027,8 @@ pub fn run_all() -> (usize, usize) {
         check(&format!("block weight {} (coinbase + 1 spend + 725 outputs + 2 kernels) is within the limit", b_in.weight()), true, check_weight(&b_in), &mut pass, &mut fail);
         let r = validate(&gs, &rg, &ch, &b_over);
         flag(&format!("block weight {} is refused before anything else is checked: {:?}", b_over.weight(), r.as_ref().err()), r.as_ref().err().map_or(false, |e| e.starts_with("block weight")), &mut pass, &mut fail);
-        let per_tx = |i: usize, o: usize| MAX_BLOCK_WEIGHT / body_weight(i, o, 1);
-        println!("CAPACITY per block: {} transactions 1 -> 2, {} of 2 -> 2 (Grin today: 869 and 851); only outputs {} ({} B), only spends {} ({} B), only kernels {} ({} B)",
+        let per_tx = |i: usize, o: usize| (MAX_BLOCK_WEIGHT - OUTPUT_WEIGHT - KERNEL_WEIGHT) / body_weight(i, o, 1); // after the coinbase
+        println!("CAPACITY per block: {} transactions 1 -> 2, {} of 2 -> 2 (Grin today, after its coinbase: 869 and 850); only outputs {} ({} B), only spends {} ({} B), only kernels {} ({} B)",
             per_tx(1, 2), per_tx(2, 2), MAX_BLOCK_WEIGHT / OUTPUT_WEIGHT, MAX_BLOCK_WEIGHT / OUTPUT_WEIGHT * (OUT_BYTES as u64 + 32),
             MAX_BLOCK_WEIGHT / SPEND_WEIGHT, MAX_BLOCK_WEIGHT / SPEND_WEIGHT * (32 + GP.sig_bytes() as u64),
             MAX_BLOCK_WEIGHT / KERNEL_WEIGHT, MAX_BLOCK_WEIGHT / KERNEL_WEIGHT * (139 + 32));
