@@ -39,17 +39,23 @@ fn pay_to_request(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&Coin, &Wallet)], e: &Re
     let total = ins.iter().try_fold(0u64, |a, (c, _)| a.checked_add(c.v)).ok_or("amount overflow")?;
     let change = amount.checked_add(fee).and_then(|d| total.checked_sub(d))
         .ok_or_else(|| format!("inputs {total} do not cover the payment {amount} and the fee {fee}"))?;
+    // relay minimum for the outputs really made (no change output when the change is zero)
+    let n_out = if change > 0 { 2 } else { 1 };
+    let min = body_weight(ins.len(), n_out, 1) * ACCEPT_FEE_BASE;
+    if fee < min { return Err(format!("fee {fee} below the relay minimum {min} for {n_out} output(s)")); }
     let r = req_blind(&e.k_note);
     let (c, d, rp) = rp2::prove_cs(rg, amount, &r, &e.skh, &mut rand::rngs::OsRng);
     let com = Com { c, d };
     let pay = Out4 { features: OUT_PLAIN, com, rp, skh: e.skh, note: req_note(&e.k_note, &com, amount, e.idx) };
-    let (chg, chg_coin) = make_output(gs, rg, change_to, change, OUT_PLAIN);
+    let mut outputs = vec![pay.clone()];
+    let mut blinds = r;
+    if change > 0 { let (chg, chg_coin) = make_output(gs, rg, change_to, change, OUT_PLAIN); outputs.push(chg); blinds += chg_coin.r; }
     let x = Os.scalar();
     let kernel = kernel_det(gs, KFeat::Plain { fee }, &x);
-    let out_ids = vec![out_id(&pay), out_id(&chg)];
+    let out_ids: Vec<[u8; 32]> = outputs.iter().map(out_id).collect();
     let record = sign_record(&[kernel_id(&kernel)], ins, &out_ids, gots::NORMAL, true)?;
-    let offset = r + chg_coin.r - ins.iter().fold(Scalar::ZERO, |a, (c, _)| a + c.r) - x;
-    Ok((Tx { record, outputs: vec![pay.clone(), chg], kernels: vec![kernel], offset }, pay))
+    let offset = blinds - ins.iter().fold(Scalar::ZERO, |a, (c, _)| a + c.r) - x;
+    Ok((Tx { record, outputs, kernels: vec![kernel], offset }, pay))
 }
 /// The receiver finds request payments with its view key alone and gets spendable coins.
 fn receive_scan(gs: &Gens, w: &Wallet, outs: &[Out4]) -> Vec<Coin> {
@@ -124,7 +130,7 @@ pub fn run() -> (usize, usize) {
     let bob = Wallet::new([3u8; 32]);
     let carl = Wallet::new([4u8; 32]);
     let mut ch = Chain::default();
-    let fee = 1_000_000;
+    let fee = body_weight(1, 2, 1) * ACCEPT_FEE_BASE; // the relay minimum of a 1 -> 2 transaction
     // setup: three coinbases, spent once mature; carl makes unrelated spends so archive buckets are shared
     let mut cbs = vec![];
     for hh in 1..=3u64 { let (cb, c) = build_coinbase(&gs, &rg, &miner, REWARD); step(&gs, &rg, &mut ch, &block(hh, &[cb])); cbs.push(c); }
@@ -148,6 +154,13 @@ pub fn run() -> (usize, usize) {
     let short = pay_to_request(&gs, &rg, &[(&a0, &alice)], &req[0], a0.v - fee + 1, &alice, fee);
     flag(&format!("a payment one nanogrin short is refused before signing ({:?}), the wallet records no signature", short.as_ref().err()),
         short.is_err() && !alice.signed.borrow().keys().any(|(i, _)| *i == a0.idx), &mut pass, &mut fail);
+    let lowfee = pay_to_request(&gs, &rg, &[(&a0, &alice)], &req[0], amount, &alice, fee - 1);
+    let zw = Wallet::new([5u8; 32]); // a separate payer for the zero-change probe, which is built but not sent
+    let (_, zc) = build_coinbase(&gs, &rg, &zw, REWARD);
+    let zero_low = pay_to_request(&gs, &rg, &[(&zc, &zw)], &req[0], zc.v - SWEEP_FEES[0], &zw, SWEEP_FEES[0]);
+    flag(&format!("fee one below the 1 -> 2 minimum refused before signing ({:?}); with zero change the 1 -> 1 minimum applies ({:?}); the wallet records no signature",
+        lowfee.as_ref().err(), zero_low.as_ref().map(|(t, _)| t.outputs.len())),
+        lowfee.is_err() && alice.signed.borrow().is_empty() && matches!(&zero_low, Ok((t, _)) if t.outputs.len() == 1 && t.accept_fee_ok().is_ok()), &mut pass, &mut fail);
     let (t_req, pay_out) = pay_to_request(&gs, &rg, &[(&a0, &alice)], &req[0], amount, &alice, fee).unwrap();
     let (cbr, _) = build_coinbase(&gs, &rg, &miner, REWARD + fee);
     let b_req = block(h + 6, &[cbr, t_req.clone()]);

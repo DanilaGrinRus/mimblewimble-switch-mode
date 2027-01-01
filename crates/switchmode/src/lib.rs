@@ -226,6 +226,19 @@ fn try_build_tx(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&Coin, &Wallet)], outs: &[
     let record = sign_record(&[kernel_id(&kernel)], ins, &out_ids, gots::NORMAL, rules)?;
     Ok((Tx { record, outputs, kernels: vec![kernel], offset: blinds - x }, coins))
 }
+/// A wallet's ordinary send: `amount` to `to`, change to `change_to`. Before anything is proved
+/// or signed it checks the amounts and the relay minimum for the outputs it will really make
+/// (no change output when the change is zero), so a refused send leaves W1-W4 state untouched.
+fn send(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&Coin, &Wallet)], amount: u64, to: &Wallet, change_to: &Wallet, fee: u64) -> Result<(Tx, Vec<Coin>), String> {
+    let total = ins.iter().try_fold(0u64, |a, (c, _)| a.checked_add(c.v)).ok_or("amount overflow")?;
+    let change = amount.checked_add(fee).and_then(|d| total.checked_sub(d))
+        .ok_or_else(|| format!("inputs {total} do not cover the payment {amount} and the fee {fee}"))?;
+    let mut outs = vec![(amount, to)];
+    if change > 0 { outs.push((change, change_to)); }
+    let min = body_weight(ins.len(), outs.len(), 1) * ACCEPT_FEE_BASE;
+    if fee < min { return Err(format!("fee {fee} below the relay minimum {min} for {} input(s) and {} output(s)", ins.len(), outs.len())); }
+    try_build_tx(gs, rg, ins, &outs, KFeat::Plain { fee }, None, true)
+}
 /// The sweep of one output at fee level k: one input, one output to the same wallet, every part
 /// derived from (seed, output index, k), so it is the same message however often it is built.
 /// The new index is a hash, not arithmetic on the old one: chains of sweeps never run out of range.
@@ -477,6 +490,7 @@ fn build_migration(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&LegacyCoin, &Wallet)],
     let total = ins.iter().try_fold(0u64, |a, (c, _)| a.checked_add(c.v)).ok_or("legacy total overflows u64")?;
     let mut ins = ins.to_vec();
     ins.sort_by_key(|(c, _)| compressed(&c.c));
+    if ins.windows(2).any(|p| p[0].0.c == p[1].0.c) { return Err("the same legacy output is selected twice".into()); }
     let cs: Vec<P> = ins.iter().map(|(c, _)| c.c).collect();
     let cs_bytes: Vec<u8> = cs.iter().flat_map(|c| compressed(c)).collect();
     let (out, coin) = make_output_at(gs, rg, to, total, OUT_PLAIN, idx_of(&hs(&[b"opt2/migrate/idx/v1", &to.seed, &cs_bytes])));
@@ -966,6 +980,22 @@ pub fn run_all() -> (usize, usize) {
         let (sw, after) = build_sweep(&gs, &rg, &w, &cs[2], 0).unwrap();
         let (cb, _) = build_coinbase(&gs, &rg, &miner, REWARD + f0);
         check(&format!("sweep of {} nanogrin leaves {} and is accepted", f0 + 1, after.v), true, validate(&gs, &rg, &c4, &block(2 + COINBASE_MATURITY, &[cb, sw])), &mut pass, &mut fail);
+        // a send below the relay minimum is refused before signing; the exact minimum then goes through
+        let s = Wallet::new([39u8; 32]);
+        let (cbs, scoin) = build_coinbase(&gs, &rg, &s, REWARD);
+        let b = block(2 + COINBASE_MATURITY, &[cbs]); validate(&gs, &rg, &c4, &b).unwrap(); apply(&mut c4, &b);
+        let min2 = body_weight(1, 2, 1) * ACCEPT_FEE_BASE;
+        let low = send(&gs, &rg, &[(&scoin, &s)], 1_000_000_000, &bob, &s, min2 - 1).err();
+        let clean = s.signed.borrow().is_empty() && s.used.borrow().is_empty();
+        let (ok, _) = send(&gs, &rg, &[(&scoin, &s)], 1_000_000_000, &bob, &s, min2).unwrap();
+        let (cb, _) = build_coinbase(&gs, &rg, &miner, REWARD + min2);
+        check(&format!("send: fee one below the minimum refused before signing ({low:?}, wallet untouched: {clean}); the exact minimum {min2} on the same input relays and is accepted"),
+            true, if low.is_some() && clean { ok.accept_fee_ok().and_then(|_| validate(&gs, &rg, &c4, &block(3 + COINBASE_MATURITY + COINBASE_MATURITY, &[cb, ok]))) } else { Err("not refused early".into()) }, &mut pass, &mut fail);
+        let z = Wallet::new([40u8; 32]);
+        let (_, zcoin) = build_coinbase(&gs, &rg, &z, REWARD);
+        let min1 = body_weight(1, 1, 1) * ACCEPT_FEE_BASE;
+        let (zt, _) = send(&gs, &rg, &[(&zcoin, &z)], REWARD - min1, &bob, &z, min1).unwrap();
+        flag(&format!("send with zero change makes one output and pays the 1 -> 1 minimum {min1}"), zt.outputs.len() == 1 && zt.accept_fee_ok().is_ok(), &mut pass, &mut fail);
         let big = Coin { v: u64::MAX, ..mcoin.clone() };
         let r = try_build_tx(&gs, &rg, &[(&big, &miner)], &[(u64::MAX, &w), (1, &w)], KFeat::Plain { fee: 0 }, None, true);
         flag(&format!("amounts that overflow u64 are refused by the builder ({:?})", r.as_ref().err()), r.is_err(), &mut pass, &mut fail);
@@ -1019,7 +1049,8 @@ pub fn run_all() -> (usize, usize) {
             let empty = build_migration(&gs, &rg, &[], &w).err();
             let big = legacy_make(&gs, &w, LEGACY_BASE + 33, u64::MAX, 1);
             let over = build_migration(&gs, &rg, &[(&big, &w), (&a, &w)], &w).err();
-            flag(&format!("the migration builder returns errors, no panic: {empty:?}, {over:?}"), empty.is_some() && over.is_some(), &mut pass, &mut fail);
+            let twice = build_migration(&gs, &rg, &[(&a, &w), (&a, &w)], &w).err();
+            flag(&format!("the migration builder returns errors, no panic: {empty:?}, {over:?}, {twice:?}"), empty.is_some() && over.is_some() && twice.is_some(), &mut pass, &mut fail);
         }
         let old = legacy_make(&gs, &w, LEGACY_BASE + 20, REWARD, 2);
         let mut cm = Chain::default();

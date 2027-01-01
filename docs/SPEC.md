@@ -1,6 +1,6 @@
 # Switch-mode Grin, specification v5
 
-1 January 2027. The current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (102 of 102 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.** The plan around it: [PLAN.md](PLAN.md). Earlier versions and the reasons behind each choice: the [research history](https://gist.github.com/DanilaGrinRus/5c00a315ac570d8dce894256e0396bce).
+1 January 2027. The current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (104 of 104 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.** The plan around it: [PLAN.md](PLAN.md). Earlier versions and the reasons behind each choice: the [research history](https://gist.github.com/DanilaGrinRus/5c00a315ac570d8dce894256e0396bce).
 
 ## Key decisions
 
@@ -140,8 +140,8 @@ Grin counts a block by weight: input 1, output 21, kernel 3, at most 40,000. One
 - Every spend counts, also the spend of an output cut through in the same block: its record and signature stay.
 - A block over the limit is refused before anything else is checked. A coinbase (output and kernel, 60) leaves 39,940 for transactions.
 - **Capacity:** 287 transactions 1 → 2 per block (Grin today 869), 245 of 2 → 2 (850), counting the coinbase in both; a block of only outputs, only spends or only kernels is 1.36–1.37 MB, as today.
-- **Fees (relay policy, not consensus):** minimum fee = weight × 166,666 nanogrin, a third of Grin's 500,000. A 1 → 2 transaction weighs 139 and pays 0.0232 GRIN, as today (46 × 0.0005 = 0.023).
-- **Sweep fee ladder** (section 6.3): 0.014, 0.028, 0.056, 0.112, 0.224, 0.448, 0.896, 1.792 GRIN. The lowest is the relay minimum of a sweep (1 → 1, weight 84); a lower rung would not relay.
+- **Fees (relay policy, not consensus):** minimum fee = weight × 166,666 nanogrin, a third of Grin's 500,000. A 1 → 2 transaction weighs 139 and pays 0.0232 GRIN, as today (46 × 0.0005 = 0.023). A wallet checks this minimum, for the outputs it will really make, before it signs: a signed but unrelayable transaction would leave the input to a sweep (W2). Zero change makes no change output (1 → 1, weight 84).
+- **Sweep fee ladder** (section 6.3): 0.014, 0.028, 0.056, 0.112, 0.224, 0.448, 0.896, 1.792 GRIN. The lowest is the relay minimum of a sweep (1 → 1, weight 84, 13,999,944 nanogrin), rounded up; a lower rung would not relay.
 - **Migration** (section 9): a reveal weighs 5 (type 1, 171 B) or 28 (type 2, 958 B), a seal 1. The prototype enforces the limit on a migration transaction alone, not yet on a block that mixes it with ordinary transactions.
 - **Worst-case check of a full block, one core (k256):** only outputs ≈ 1.0 s, only kernels ≈ 1.2 s (not batched), only spends ≈ 0.03 s.
 
@@ -156,7 +156,7 @@ Grin counts a block by weight: input 1, output 21, kernel 3, at most 40,000. One
 ## 8. Wallet: restore from seed
 
 - `r = H256("opt2/blind/v1" ‖ seed ‖ index)`; GOTS keys from `(seed, index)`; view key `SHA256("opt2/view/v1" ‖ seed)`.
-- **The index is a random 64-bit number**, chosen when the output is made and kept in its note (a sweep's or a migration's index is derived, as in sections 6.3 and 9). A wallet keeps no counter, so a wallet restored from seed has nothing to rebuild. Reuse is not ruled out but improbable: two outputs of one wallet share an index with probability about `n² / 2⁶⁵` for `n` outputs (one in 2³³ at 10,000 outputs), and then share a GOTS key.
+- **The index is a random 64-bit number**, chosen when the output is made and kept in its note (a sweep's or a migration's index is derived, as in sections 6.3 and 9). A wallet keeps no counter, so a wallet restored from seed has nothing to rebuild. Reuse is not ruled out but improbable: two outputs of one wallet share an index with probability about `n² / 2⁶⁵` for `n` outputs (about one in 3.7·10¹¹ at 10,000 outputs), and then share a GOTS key.
 - `note = ((value_le64 ‖ index_le64) ⊕ stream[0..16]) ‖ stream[16..20]`, `stream = SHA256("opt2/note/v5" ‖ view ‖ C ‖ D)`. A 4-byte tag lets one in 2³² foreign outputs through to the confirmation step.
 - A wallet scans with the view key, decrypts, and confirms by recomputing `C, D` and `skh`. Every output it finds is marked for W3 (its first spend is a sweep), so the restored wallet is ready to use.
 - A restore without key trees (section 10) skips the `skh` check: its finds are provisional until the first spend builds the tree.

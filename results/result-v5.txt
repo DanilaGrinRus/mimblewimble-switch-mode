@@ -1,4 +1,4 @@
-RP2 prove 6.15 ms; verify one by one 4.16 ms; batch of 1 4.29 ms; batch of 64 2.78 ms per proof (k256, one core)
+RP2 prove 9.66 ms; verify one by one 7.02 ms; batch of 1 8.46 ms; batch of 64 5.61 ms per proof (k256, one core)
 PASS 64 honest proofs pass one by one and in a batch
 PASS batch with one changed u_i is rejected
 PASS batch with one changed M_i is rejected
@@ -7,12 +7,12 @@ PASS cheating prover (digit 16) hidden in a batch of 8: accepted 0 of 50
 PASS cheating prover (v = -1) hidden in a batch of 8: accepted 0 of 50
 PASS cheating prover (v = 2^64 + 5) hidden in a batch of 8: accepted 0 of 50
 PASS cheating prover (v = 1/2) hidden in a batch of 8: accepted 0 of 50
-RP2-CS proof 1730 B; verify per proof: batch of 1 5.11 ms, batch of 8 2.60 ms, batch of 64 2.07 ms
+RP2-CS proof 1730 B; verify per proof: batch of 1 5.70 ms, batch of 8 3.24 ms, batch of 64 2.85 ms
 PASS RP2-CS: 64 honest proofs pass in batches of 1, 8, 64
-RP2-CS verify per proof, batch of 1: plain 5.17 ms, fixed-base tables 4.18 ms
-RP2-CS verify per proof, batch of 8: plain 2.99 ms, fixed-base tables 2.50 ms
-RP2-CS verify per proof, batch of 64: plain 3.09 ms, fixed-base tables 2.18 ms
-RP2-CS verify of 64 proofs on 8 threads: 0.36 ms per proof (wall clock)
+RP2-CS verify per proof, batch of 1: plain 6.74 ms, fixed-base tables 5.62 ms
+RP2-CS verify per proof, batch of 8: plain 4.41 ms, fixed-base tables 3.30 ms
+RP2-CS verify per proof, batch of 64: plain 3.51 ms, fixed-base tables 2.45 ms
+RP2-CS verify of 64 proofs on 8 threads: 0.35 ms per proof (wall clock)
 PASS RP2-CS: the table verifier gives the same verdicts as the plain one (3 honest batches, 4 changed ones: u_i, z, P_i, D)
 PASS RP2-CS: proofs verify after a byte round trip (1730 B each)
 PASS RP2-CS: 8 of 8 changes (a1, a2, sigma, a T_j, a u_i, gamma, a P_i, C + H) rejected in a batch of 8
@@ -21,13 +21,13 @@ PASS RP2-CS cheating prover (v = -1) in a batch of 8: accepted 0 of 50
 PASS RP2-CS cheating prover (v = 1/2) in a batch of 8: accepted 0 of 50
 PASS GOTS: signature recovers the key hash
 PASS GOTS: another context (another spent output) recovers another key hash
-GOTS n=16 h=12: keygen 193 ms per output, signature 786 B
+GOTS n=16 h=12: keygen 197 ms per output, signature 786 B
 PASS block 1, coinbase only: accepted
 PASS coinbase claiming reward + 1: rejected (coinbase amount)
 PASS block without coinbase: rejected (coinbase amount)
 PASS coinbase output marked plain: rejected (plain output in a coinbase record)
 PASS spend of a coinbase output at height 100 (immature): rejected (coinbase output not mature)
-PASS mature coinbase spend, height-locked kernel, 1 -> 2 (block checked in 9.8 ms): accepted
+PASS mature coinbase spend, height-locked kernel, 1 -> 2 (block checked in 11.2 ms): accepted
 SIZE 1 -> 2 transaction 4797 B: record 920 B (spend 818 B), outputs 2 x 1849 B, kernel 147 B, offset 32 B
 PASS NRD kernel (relative height 10): accepted
 PASS same NRD excess 5 blocks later: rejected (NRD kernel within its relative height)
@@ -48,13 +48,13 @@ PASS A6 replay of alice's spent input: rejected (key hash already used by an uns
 PASS I1 the inflating block balances (only the range proof can stop it)
 PASS I1 inflation by one output of value -1: rejected (range proof)
 PASS GOTS: the same message signs identically (randomizer is deterministic)
-PASS GOTS: a normal message gets a leaf outside the reserved ones (leaf 2411)
+PASS GOTS: a normal message gets a leaf outside the reserved ones (leaf 2263)
 PASS GOTS: a sweep of class 3 uses reserved leaf 3
 PASS GOTS: a normal signature relabelled as reserved leaf 3 is rejected
 PASS GOTS: a changed randomizer is rejected
 PASS W1/W2: a second, different normal spend of the same output is refused by the wallet (wallet rule W1/W2: another message was signed for this output, sweep it)
 PASS sweep built twice: identical record, signature, kernel and offset
-PASS the abandoned transaction used normal leaf 2602, the sweep reserved leaf 2
+PASS the abandoned transaction used normal leaf 2619, the sweep reserved leaf 2
 PASS sweep of the abandoned output (888 B record): accepted
 PASS W3: after a restore, a normal spend of an older output is refused (wallet rule W3: output from before the restore, sweep it first)
 PASS W3: the restored wallet sweeps it: accepted
@@ -73,17 +73,19 @@ PASS type 1: dave reveals 10 blocks after his seal: accepted
 PASS forged legacy output: per-output checks cannot tell, the supply cap stops it (revealed 12000000000 of 14000000000): rejected (supply cap: revealed total would exceed legacy issuance)
 PASS an honest migration still fits under the cap: accepted
 PASS carol spends her migrated coin in switch-mode: accepted
-PASS block of 15 transactions 1 -> 2 + coinbase (31 outputs, 73437 B), checked in 74.3 ms: accepted
+PASS block of 15 transactions 1 -> 2 + coinbase (31 outputs, 73437 B), checked in 97.2 ms: accepted
 PASS GOTS key hash = SHA256("GrinPQ/skh/v1" || 2 || pk) of the RFC: 071206aecbe0562e8554903a6d5d7261140c357837ffcd13e24ed4dac6923f0a
 PASS after a restore the next coinbase of the same seed is accepted, the found output is marked for W3 (true): accepted
 PASS sweep of 13999999 and of 14000000 nanogrin (fee 14000000) refused: Some("dust: value 14000000 is not above the sweep fee 14000000")
 PASS sweep of 14000001 nanogrin leaves 1 and is accepted: accepted
+PASS send: fee one below the minimum refused before signing (Some("fee 23166573 below the relay minimum 23166574 for 1 input(s) and 2 output(s)"), wallet untouched: true); the exact minimum 23166574 on the same input relays and is accepted: accepted
+PASS send with zero change makes one output and pays the 1 -> 1 minimum 13999944
 PASS amounts that overflow u64 are refused by the builder (Some("amount overflow"))
 PASS ten sweeps, each after a fresh restore: ten new indices, ten blocks accepted
 PASS type 2 migration rebuilt from the seed alone: same output, kernel, proof and signature; passes against the old state (same bytes: true): accepted
 PASS type 1 migration rebuilt from the seed alone: same output, kernel, proof and seal; passes against the old state (same bytes: true): accepted
 PASS a two-output claim rebuilt from the seed with its inputs listed in reverse: same seal, signature and output (true): accepted
-PASS the migration builder returns errors, no panic: Some("no legacy outputs selected"), Some("legacy total overflows u64")
+PASS the migration builder returns errors, no panic: Some("no legacy outputs selected"), Some("legacy total overflows u64"), Some("the same legacy output is selected twice")
 PASS supply cap: a reveal that would overflow the revealed total: rejected (supply cap: revealed total would exceed legacy issuance)
 PASS weights follow bytes: a 1 -> 2 transaction weighs 139 = 4726 B at 34 B per unit, its real size is 4789 B
 PASS relay policy: 1 -> 2 transaction with fee 23166574 (weight 139 x 166666): accepted
@@ -92,25 +94,25 @@ PASS relay policy: a sweep at the lowest ladder fee: accepted
 PASS block weight 39964 (coinbase + 1 spend + 725 outputs + 2 kernels) is within the limit: accepted
 PASS block weight 40019 is refused before anything else is checked: Some("block weight 40019 over 40000")
 CAPACITY per block: 287 transactions 1 -> 2, 245 of 2 -> 2 (Grin today, after its coinbase: 869 and 850); only outputs 727 (1367487 B), only spends 1666 (1362788 B), only kernels 8000 (1368000 B)
-WORST CASE one core: a block of only spends 0.05 s (28 us each), only kernels 1.36 s (170 us each, not batched); only outputs from the batch timing above
+WORST CASE one core: a block of only spends 0.05 s (32 us each), only kernels 2.23 s (279 us each, not batched); only outputs from the batch timing above
 PASS archive node: every block's records match the records root in its header
 PASS archive node: a changed historical record no longer matches its header root
 HORIZON after pruning: records kept 7760 B -> 0 B; kernels 2587 B for 16 transactions and coinbases (136 B each) + 32 B records root per block
 PASS fast sync of the pruned state (14 unspent outputs, 19 kernels, no records): accepted
 PASS fast sync: an unspent output that no history created (inflation): rejected (supply: unspent outputs do not sum to kernels + offset + reward)
-RESTORE miner: 8 of 14 unspent outputs, value 425076000000, 1525 ms with key trees, 1.0 ms without
+RESTORE miner: 8 of 14 unspent outputs, value 425076000000, 1787 ms with key trees, 2.1 ms without
 PASS restore miner without key trees finds the same outputs
 PASS restore miner: no false matches
-RESTORE alice: 1 of 14 unspent outputs, value 51941000000, 159 ms with key trees, 0.3 ms without
+RESTORE alice: 1 of 14 unspent outputs, value 51941000000, 236 ms with key trees, 0.5 ms without
 PASS restore alice without key trees finds the same outputs
 PASS restore alice: no false matches
-RESTORE bob: 3 of 14 unspent outputs, value 9983000000, 575 ms with key trees, 0.8 ms without
+RESTORE bob: 3 of 14 unspent outputs, value 9983000000, 677 ms with key trees, 1.0 ms without
 PASS restore bob without key trees finds the same outputs
 PASS restore bob: no false matches
-RESTORE carol: 1 of 14 unspent outputs, value 2000000000, 221 ms with key trees, 0.4 ms without
+RESTORE carol: 1 of 14 unspent outputs, value 2000000000, 211 ms with key trees, 0.5 ms without
 PASS restore carol without key trees finds the same outputs
 PASS restore carol: no false matches
-RESTORE dave: 1 of 14 unspent outputs, value 5000000000, 198 ms with key trees, 0.3 ms without
+RESTORE dave: 1 of 14 unspent outputs, value 5000000000, 224 ms with key trees, 0.5 ms without
 PASS restore dave without key trees finds the same outputs
 PASS restore dave: no false matches
 PASS every unspent output is recovered by exactly one seed
@@ -119,5 +121,5 @@ PASS type 2: the owner's claim is accepted
 PASS type 2: a thief who knows x and v, with his own key: Some("hash link (key does not belong to the output)")
 PASS type 2: the owner's signature with another destination: Some("malformed signature")
 SIZE output 1849 B (features 1 + C,D 66 + RP2-CS 1730 + skh 32 + note 20); spend 818 B (body id 32 + GOTS 786); Plain kernel 139 B
-RESULT pass=102 fail=0
-102 passed, 0 failed
+RESULT pass=104 fail=0
+104 passed, 0 failed
