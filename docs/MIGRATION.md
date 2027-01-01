@@ -60,7 +60,7 @@ Checks:
 - a thief who copies a type-1 reveal, with no seal or with a seal posted after seeing it, is rejected;
 - a forged legacy output that issuance never counted passes every per-output check but is stopped by the cap;
 - migrated coins are then spent normally, and fast sync still balances;
-- a claim rebuilt from the seed alone, after losing local state, gives the same bytes: the same type-2 signature, and a type-1 reveal that matches the seal posted before;
+- a claim rebuilt from the seed alone, after losing local state, is the same claim: the same output id, kernel, offset, value proofs and type-2 signature, and a type-1 reveal that matches the seal posted before (the new output's range proof is re-randomized; it is not part of any id). Inputs are sorted by commitment, so the order they are listed in does not matter, but the set must be the same;
 - a reveal that would overflow the revealed total is rejected.
 
 **Scope.** Outputs built without a switch pair (`SwitchCommitmentType::None` in Grin's keychain) are not covered: after the boundary a quantum adversary can open them to any value. They must move to a switch-pair output before it.

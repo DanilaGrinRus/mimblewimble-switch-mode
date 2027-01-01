@@ -35,12 +35,15 @@ impl Wallet {
 }
 /// The sender alone pays `amount` to a request entry, with change to itself.
 fn pay_to_request(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&Coin, &Wallet)], e: &ReqEntry, amount: u64, change_to: &Wallet, fee: u64) -> Result<(Tx, Out4), String> {
-    let total: u64 = ins.iter().map(|(c, _)| c.v).sum();
+    // amounts first: nothing is proved, cached or signed for a payment that cannot balance
+    let total = ins.iter().try_fold(0u64, |a, (c, _)| a.checked_add(c.v)).ok_or("amount overflow")?;
+    let change = amount.checked_add(fee).and_then(|d| total.checked_sub(d))
+        .ok_or_else(|| format!("inputs {total} do not cover the payment {amount} and the fee {fee}"))?;
     let r = req_blind(&e.k_note);
     let (c, d, rp) = rp2::prove_cs(rg, amount, &r, &e.skh, &mut rand::rngs::OsRng);
     let com = Com { c, d };
     let pay = Out4 { features: OUT_PLAIN, com, rp, skh: e.skh, note: req_note(&e.k_note, &com, amount, e.idx) };
-    let (chg, chg_coin) = make_output(gs, rg, change_to, total - amount - fee, OUT_PLAIN);
+    let (chg, chg_coin) = make_output(gs, rg, change_to, change, OUT_PLAIN);
     let x = Os.scalar();
     let kernel = kernel_det(gs, KFeat::Plain { fee }, &x);
     let out_ids = vec![out_id(&pay), out_id(&chg)];
@@ -142,6 +145,9 @@ pub fn run() -> (usize, usize) {
     let req = bob.request(0, 4);
     println!("REQUEST 4 entries: {} B to hand to the payer in advance ({} B each)", 4 * ReqEntry::bytes(), ReqEntry::bytes());
     let amount = 3_000_000_000u64;
+    let short = pay_to_request(&gs, &rg, &[(&a0, &alice)], &req[0], a0.v - fee + 1, &alice, fee);
+    flag(&format!("a payment one nanogrin short is refused before signing ({:?}), the wallet records no signature", short.as_ref().err()),
+        short.is_err() && !alice.signed.borrow().keys().any(|(i, _)| *i == a0.idx), &mut pass, &mut fail);
     let (t_req, pay_out) = pay_to_request(&gs, &rg, &[(&a0, &alice)], &req[0], amount, &alice, fee).unwrap();
     let (cbr, _) = build_coinbase(&gs, &rg, &miner, REWARD + fee);
     let b_req = block(h + 6, &[cbr, t_req.clone()]);

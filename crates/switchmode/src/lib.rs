@@ -470,8 +470,13 @@ fn seal_of(r: &Reveal, msg: &[u8; 32]) -> [u8; 32] {
 /// Deterministic: the output index, the kernel secret and the proof nonces come from the seeds and
 /// the legacy commitments, so a rebuild after losing local state gives the same message, the same
 /// type-2 signature and a reveal that matches the type-1 seal already posted.
-fn build_migration(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&LegacyCoin, &Wallet)], to: &Wallet) -> (MigTx, Coin, Vec<[u8; 32]>) {
-    let total: u64 = ins.iter().try_fold(0u64, |a, (c, _)| a.checked_add(c.v)).expect("legacy total overflows u64");
+/// The inputs are put in a canonical order (by commitment), so the claim depends on the set of
+/// legacy outputs, not on the order a wallet happens to list them in.
+fn build_migration(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&LegacyCoin, &Wallet)], to: &Wallet) -> Result<(MigTx, Coin, Vec<[u8; 32]>), String> {
+    if ins.is_empty() { return Err("no legacy outputs selected".into()); }
+    let total = ins.iter().try_fold(0u64, |a, (c, _)| a.checked_add(c.v)).ok_or("legacy total overflows u64")?;
+    let mut ins = ins.to_vec();
+    ins.sort_by_key(|(c, _)| compressed(&c.c));
     let cs: Vec<P> = ins.iter().map(|(c, _)| c.c).collect();
     let cs_bytes: Vec<u8> = cs.iter().flat_map(|c| compressed(c)).collect();
     let (out, coin) = make_output_at(gs, rg, to, total, OUT_PLAIN, idx_of(&hs(&[b"opt2/migrate/idx/v1", &to.seed, &cs_bytes])));
@@ -487,7 +492,7 @@ fn build_migration(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&LegacyCoin, &Wallet)],
         if lc.kind == 2 { rv.sig = Some(gots::sign(&w.key(lc.idx), gots::NORMAL, &compressed(&lc.c), &msg)); } else { seals.push(seal_of(&rv, &msg)); }
         rv
     }).collect();
-    (MigTx { reveals, outputs: vec![out], kernel, offset: coin.r - x }, coin, seals)
+    Ok((MigTx { reveals, outputs: vec![out], kernel, offset: coin.r - x }, coin, seals))
 }
 fn validate_migration(gs: &Gens, rg: &rp2::Rp2Gens, ch: &Chain, height: u64, m: &MigTx) -> Result<(), String> {
     if m.weight() > MAX_BLOCK_WEIGHT { return Err(format!("migration weight {} over {MAX_BLOCK_WEIGHT}", m.weight())); }
@@ -858,10 +863,10 @@ pub fn run_all() -> (usize, usize) {
     let lc1 = legacy_make(&gs, &dave, LEGACY_BASE + 1, 5_000_000_000, 1);
     for lc in [&lc2, &lc2b, &lc1] { ch.legacy.insert(compressed(&lc.c).to_vec()); ch.legacy_supply += lc.v; }
     let hm = h + 8;
-    let (m2, m2_coin, _) = build_migration(&gs, &rg, &[(&lc2, &carol)], &carol);
+    let (m2, m2_coin, _) = build_migration(&gs, &rg, &[(&lc2, &carol)], &carol).unwrap();
     println!("MIGRATE type-2 reveal {} B per input (amount revealed: {})", m2.reveals[0].bytes(), m2.reveals[0].v);
     // a thief who sees carol's reveal in the mempool and redirects it with its own key
-    let (mt, _, _) = build_migration(&gs, &rg, &[(&lc2, &mallory)], &mallory);
+    let (mt, _, _) = build_migration(&gs, &rg, &[(&lc2, &mallory)], &mallory).unwrap();
     let mut thief = mt.clone(); thief.reveals[0] = Reveal { sig: thief.reveals[0].sig.clone(), ..m2.reveals[0].clone() };
     check("type 2: a thief reuses carol's reveal with its own GOTS key and destination", false, validate_migration(&gs, &rg, &ch, hm, &thief), &mut pass, &mut fail);
     let mut wrongv = m2.clone(); wrongv.reveals[0].v += 1;
@@ -870,14 +875,14 @@ pub fn run_all() -> (usize, usize) {
     check("type 2: carol's signed reveal with the output swapped for the thief's", false, validate_migration(&gs, &rg, &ch, hm, &redirect), &mut pass, &mut fail);
     check("type 2: carol moves her legacy output in one step", true, validate_migration(&gs, &rg, &ch, hm, &m2), &mut pass, &mut fail);
     apply_migration(&mut ch, hm, &m2);
-    let (m2again, _, _) = build_migration(&gs, &rg, &[(&lc2, &carol)], &carol);
+    let (m2again, _, _) = build_migration(&gs, &rg, &[(&lc2, &carol)], &carol).unwrap();
     check("type 2: the same legacy output migrated again (fresh destination)", false, validate_migration(&gs, &rg, &ch, hm, &m2again), &mut pass, &mut fail);
     // type 1: seal, wait, reveal
-    let (m1, _, seals) = build_migration(&gs, &rg, &[(&lc1, &dave)], &dave);
+    let (m1, _, seals) = build_migration(&gs, &rg, &[(&lc1, &dave)], &dave).unwrap();
     check("type 1: reveal without a seal", false, validate_migration(&gs, &rg, &ch, hm, &m1), &mut pass, &mut fail);
     ch.seals.insert(seals[0], hm);
     check(&format!("type 1: reveal {} blocks after the seal", SEAL_DELAY - 1), false, validate_migration(&gs, &rg, &ch, hm + SEAL_DELAY - 1, &m1), &mut pass, &mut fail);
-    let (mt1, _, _) = build_migration(&gs, &rg, &[(&lc1, &mallory)], &mallory);
+    let (mt1, _, _) = build_migration(&gs, &rg, &[(&lc1, &mallory)], &mallory).unwrap();
     let mut thief1 = mt1.clone(); thief1.reveals[0] = m1.reveals[0].clone();
     check("type 1: a thief copies dave's reveal with its own destination (no seal of its own)", false, validate_migration(&gs, &rg, &ch, hm + SEAL_DELAY, &thief1), &mut pass, &mut fail);
     ch.seals.insert(seal_of(&thief1.reveals[0], &mig_msg(&kernel_id(&thief1.kernel), &[out_id(&thief1.outputs[0])], &[lc1.c])), hm + SEAL_DELAY);
@@ -887,9 +892,9 @@ pub fn run_all() -> (usize, usize) {
     // a forged legacy output that issuance never accounted for (made by someone who knew log H)
     let forged = legacy_make(&gs, &mallory, LEGACY_BASE + 7, 4_000_000_000, 2);
     ch.legacy.insert(compressed(&forged.c).to_vec());
-    let (mf, _, _) = build_migration(&gs, &rg, &[(&forged, &mallory)], &mallory);
+    let (mf, _, _) = build_migration(&gs, &rg, &[(&forged, &mallory)], &mallory).unwrap();
     check(&format!("forged legacy output: per-output checks cannot tell, the supply cap stops it (revealed {} of {})", ch.revealed, ch.legacy_supply), false, validate_migration(&gs, &rg, &ch, hm + SEAL_DELAY, &mf), &mut pass, &mut fail);
-    let (m2b, _, _) = build_migration(&gs, &rg, &[(&lc2b, &carol)], &carol);
+    let (m2b, _, _) = build_migration(&gs, &rg, &[(&lc2b, &carol)], &carol).unwrap();
     check("an honest migration still fits under the cap", true, validate_migration(&gs, &rg, &ch, hm + SEAL_DELAY, &m2b), &mut pass, &mut fail);
     apply_migration(&mut ch, hm + SEAL_DELAY, &m2b);
     // carol spends her migrated coin normally
@@ -988,19 +993,38 @@ pub fn run_all() -> (usize, usize) {
             let mut cm = Chain::default();
             let old = legacy_make(&gs, &w, LEGACY_BASE + 10 + kind as u64, REWARD, kind);
             cm.legacy.insert(compressed(&old.c).to_vec()); cm.legacy_supply = old.v;
-            let (t, _, seals) = build_migration(&gs, &rg, &[(&old, &w)], &w);
+            let (t, _, seals) = build_migration(&gs, &rg, &[(&old, &w)], &w).unwrap();
             for s in seals { cm.seals.insert(s, 1); }
-            let (t2, _, _) = build_migration(&gs, &rg, &[(&old, &fresh)], &fresh);
+            let (t2, _, _) = build_migration(&gs, &rg, &[(&old, &fresh)], &fresh).unwrap();
             let same = out_id(&t.outputs[0]) == out_id(&t2.outputs[0]) && kernel_id(&t.kernel) == kernel_id(&t2.kernel)
                 && t.reveals[0].sig == t2.reveals[0].sig && t.reveals[0].cp_s == t2.reveals[0].cp_s && t.offset == t2.offset;
             let r = validate_migration(&gs, &rg, &cm, 1 + SEAL_DELAY, &t2);
             check(&format!("type {kind} migration rebuilt from the seed alone: same output, kernel, proof{}; passes against the old state (same bytes: {same})",
                 if kind == 2 { " and signature" } else { " and seal" }), true, if same { r } else { Err("rebuild differs".into()) }, &mut pass, &mut fail);
         }
+        // two legacy outputs (type 1 and type 2) in one claim: the order they are listed in does not matter
+        {
+            let (w, fresh) = (Wallet::new([35u8; 32]), Wallet::new([35u8; 32]));
+            let (a, b) = (legacy_make(&gs, &w, LEGACY_BASE + 31, REWARD, 1), legacy_make(&gs, &w, LEGACY_BASE + 32, REWARD, 2));
+            let mut cm = Chain::default();
+            for c in [&a, &b] { cm.legacy.insert(compressed(&c.c).to_vec()); }
+            cm.legacy_supply = 2 * REWARD;
+            let (t, _, seals) = build_migration(&gs, &rg, &[(&a, &w), (&b, &w)], &w).unwrap();
+            for s in &seals { cm.seals.insert(*s, 1); }
+            let (fa, fb) = (legacy_make(&gs, &fresh, LEGACY_BASE + 31, REWARD, 1), legacy_make(&gs, &fresh, LEGACY_BASE + 32, REWARD, 2));
+            let (t2, _, seals2) = build_migration(&gs, &rg, &[(&fb, &fresh), (&fa, &fresh)], &fresh).unwrap();
+            let same = seals == seals2 && out_id(&t.outputs[0]) == out_id(&t2.outputs[0]) && t.reveals.iter().zip(&t2.reveals).all(|(x, y)| x.sig == y.sig);
+            check(&format!("a two-output claim rebuilt from the seed with its inputs listed in reverse: same seal, signature and output ({same})"),
+                true, if same { validate_migration(&gs, &rg, &cm, 1 + SEAL_DELAY, &t2) } else { Err("order changed the claim".into()) }, &mut pass, &mut fail);
+            let empty = build_migration(&gs, &rg, &[], &w).err();
+            let big = legacy_make(&gs, &w, LEGACY_BASE + 33, u64::MAX, 1);
+            let over = build_migration(&gs, &rg, &[(&big, &w), (&a, &w)], &w).err();
+            flag(&format!("the migration builder returns errors, no panic: {empty:?}, {over:?}"), empty.is_some() && over.is_some(), &mut pass, &mut fail);
+        }
         let old = legacy_make(&gs, &w, LEGACY_BASE + 20, REWARD, 2);
         let mut cm = Chain::default();
         cm.legacy.insert(compressed(&old.c).to_vec()); cm.legacy_supply = u64::MAX; cm.revealed = u64::MAX - 1;
-        let (t, _, _) = build_migration(&gs, &rg, &[(&old, &w)], &w);
+        let (t, _, _) = build_migration(&gs, &rg, &[(&old, &w)], &w).unwrap();
         check("supply cap: a reveal that would overflow the revealed total", false, validate_migration(&gs, &rg, &cm, 1, &t), &mut pass, &mut fail);
     }
 

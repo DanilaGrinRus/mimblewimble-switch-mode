@@ -30,8 +30,9 @@ Pruning nodes drop records beyond the horizon; archive nodes keep them. A wallet
 
 What stays open: no archive node is reachable, and an entry was paid again, and the first spend fell beyond the horizon, and the wallet was restored without history. Then the old 1-in-4,088 leaf-collision chance applies. A larger tree for request keys only (2¹⁶ leaves, +64 B per spend of such outputs) would lower it to about 1 in 65,000.
 
-## Checks (17)
+## Checks (18)
 
+- a payment that the inputs do not cover (one nanogrin short) is refused before anything is signed;
 - the sender pays a request entry alone, the receiver is offline (4,789 B transaction);
 - the receiver finds it with the view key alone, a stranger finds nothing;
 - the payer, who knows `r` and `v`, cannot spend the output;

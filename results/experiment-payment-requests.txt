@@ -1,4 +1,5 @@
 REQUEST 4 entries: 288 B to hand to the payer in advance (72 B each)
+PASS a payment one nanogrin short is refused before signing (Some("inputs 29999000000 do not cover the payment 29998000001 and the fee 1000000")), the wallet records no signature
 PASS alice pays bob's request entry alone, bob offline (4789 B transaction): accepted
 PASS bob finds the payment later with his view key alone (1 found, value 3000000000)
 PASS a stranger's wallet finds nothing
@@ -8,13 +9,13 @@ PASS bob spends the request payment normally: accepted
 PASS alice sweeps the change that signed the rejected duplicate: accepted
 PASS the entry paid again once the first payment is spent: consensus accepts it, so the wallet must cover it: accepted
 PASS the second payment sits on the same GOTS key as the first
-PASS without W4: after 47 candidate messages one lands on leaf 3536 again (one-time key reused)
-PASS W4: the wallet signs that message on leaf 510 instead, and it verifies
-ARCHIVE 4 buckets (2 bits); the wallet asks for bucket 2 only and gets 11 records: 1 spend(s) by its key, 10 by other keys
-PASS archive filter: the reply also holds 10 spends of other keys in the same bucket, so the node cannot tell which one is the wallet's
-PASS W4 after a restore: from that bucket alone the wallet learns 1 used leaf and signs on leaf 510 instead of 3536
-PASS without that history the restored wallet would sign on leaf 3536 = 3536 (the residual case W4 cannot cover alone)
+PASS without W4: after 2413 candidate messages one lands on leaf 3920 again (one-time key reused)
+PASS W4: the wallet signs that message on leaf 1715 instead, and it verifies
+ARCHIVE 4 buckets (2 bits); the wallet asks for bucket 2 only and gets 7 records: 1 spend(s) by its key, 6 by other keys
+PASS archive filter: the reply also holds 6 spends of other keys in the same bucket, so the node cannot tell which one is the wallet's
+PASS W4 after a restore: from that bucket alone the wallet learns 1 used leaf and signs on leaf 1715 instead of 3920
+PASS without that history the restored wallet would sign on leaf 3920 = 3920 (the residual case W4 cannot cover alone)
 PASS W4: a second message on a reserved leaf already used by this key is refused (wallet rule W4: this key already signed another message on that reserved leaf)
-PASS W4: the normal spend of the second payment uses leaf 1610, not 3536
+PASS W4: the normal spend of the second payment uses leaf 581, not 3920
 PASS bob spends the second payment normally: accepted
-17 passed, 0 failed
+18 passed, 0 failed

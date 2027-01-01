@@ -1,6 +1,6 @@
 # Switch-mode Grin, specification v5
 
-1 January 2027. The current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (100 of 100 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.** The plan around it: [PLAN.md](PLAN.md). Earlier versions and the reasons behind each choice: the [research history](https://gist.github.com/DanilaGrinRus/5c00a315ac570d8dce894256e0396bce).
+1 January 2027. The current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (102 of 102 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.** The plan around it: [PLAN.md](PLAN.md). Earlier versions and the reasons behind each choice: the [research history](https://gist.github.com/DanilaGrinRus/5c00a315ac570d8dce894256e0396bce).
 
 ## Key decisions
 
@@ -156,7 +156,7 @@ Grin counts a block by weight: input 1, output 21, kernel 3, at most 40,000. One
 ## 8. Wallet: restore from seed
 
 - `r = H256("opt2/blind/v1" ‖ seed ‖ index)`; GOTS keys from `(seed, index)`; view key `SHA256("opt2/view/v1" ‖ seed)`.
-- **The index is a random 64-bit number**, chosen when the output is made and kept in its note (a sweep's or a migration's index is derived, as in sections 6.3 and 9). A wallet keeps no counter, so a wallet restored from seed never hands out the index of an earlier output, spent or not, and never reuses its GOTS key. A collision needs about 2³² outputs of one wallet.
+- **The index is a random 64-bit number**, chosen when the output is made and kept in its note (a sweep's or a migration's index is derived, as in sections 6.3 and 9). A wallet keeps no counter, so a wallet restored from seed has nothing to rebuild. Reuse is not ruled out but improbable: two outputs of one wallet share an index with probability about `n² / 2⁶⁵` for `n` outputs (one in 2³³ at 10,000 outputs), and then share a GOTS key.
 - `note = ((value_le64 ‖ index_le64) ⊕ stream[0..16]) ‖ stream[16..20]`, `stream = SHA256("opt2/note/v5" ‖ view ‖ C ‖ D)`. A 4-byte tag lets one in 2³² foreign outputs through to the confirmation step.
 - A wallet scans with the view key, decrypts, and confirms by recomputing `C, D` and `skh`. Every output it finds is marked for W3 (its first spend is a sweep), so the restored wallet is ready to use.
 - A restore without key trees (section 10) skips the `skh` check: its finds are provisional until the first spend builds the tree.
@@ -175,7 +175,7 @@ Rules:
 - the total revealed may not exceed the legacy issuance;
 - type 2 needs a GOTS signature that recovers the `skh` hashed into the output's blinding, over the kernel id, the new output ids and the legacy commitments;
 - type 1 needs a seal `H(reveal ‖ destination)` posted at least `D` blocks earlier (10 in the prototype);
-- the claim is deterministic: the destination index, the kernel secret and the proof nonce come from the seeds and the legacy commitments. A wallet that lost its local state rebuilds the same message, the same type-2 signature, and a type-1 reveal that matches the seal it posted;
+- the claim is deterministic: inputs are sorted by commitment, and the destination index, the kernel secret and the proof nonces come from the seeds and the legacy commitments. A wallet that lost its local state rebuilds the same message, the same type-2 signature, and a type-1 reveal that matches the seal it posted, as long as it claims the same set of legacy outputs. To depend on the seed alone, a wallet claims one legacy output per claim (or all of its own in one claim); only the new output's range proof differs, as it is not part of any id;
 - sums are checked for overflow.
 
 **Scope.** The rule covers outputs whose blinding has a switch pair (types 1 and 2). Grin's keychain can also build outputs without one (`SwitchCommitmentType::None`, `C = x·G + v·H`). Against a quantum adversary such an output opens to any value, so it cannot migrate after the boundary: it must move to a switch-pair output while discrete logs still hold. How many exist on chain was not checked.
