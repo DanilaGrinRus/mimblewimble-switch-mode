@@ -35,7 +35,8 @@ impl Wallet {
 }
 /// The sender alone pays `amount` to a request entry, with change to itself.
 fn pay_to_request(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&Coin, &Wallet)], e: &ReqEntry, amount: u64, change_to: &Wallet, fee: u64) -> Result<(Tx, Out4), String> {
-    // amounts first: nothing is proved, cached or signed for a payment that cannot balance
+    // inputs and amounts first: nothing is proved, cached or signed for a payment that cannot balance
+    distinct_inputs(ins)?;
     let total = ins.iter().try_fold(0u64, |a, (c, _)| a.checked_add(c.v)).ok_or("amount overflow")?;
     let change = amount.checked_add(fee).and_then(|d| total.checked_sub(d))
         .ok_or_else(|| format!("inputs {total} do not cover the payment {amount} and the fee {fee}"))?;
@@ -94,8 +95,10 @@ impl Wallet {
     }
 }
 
-/// Test chain: 4 buckets. A real network picks the bits so that a bucket holds hundreds of spends.
-const FILTER_BITS: u32 = 2;
+/// Test chain: 2 buckets. Key hashes are random, and with about 20 spends on the test chain one bit
+/// leaves another key's spend in the wallet's bucket except with probability about 2^-20 (with
+/// 4 buckets it was about 0.3%). A real network picks the bits so that a bucket holds hundreds of spends.
+const FILTER_BITS: u32 = 1;
 fn bucket(skh: &[u8; 32], bits: u32) -> u32 { u32::from_be_bytes(skh[..4].try_into().unwrap()) >> (32 - bits) }
 fn spend_keys(r: &Record) -> Vec<Option<[u8; 32]>> {
     let bodies: Vec<[u8; 32]> = r.spends.iter().map(|s| s.body).collect();
@@ -154,6 +157,8 @@ pub fn run() -> (usize, usize) {
     let short = pay_to_request(&gs, &rg, &[(&a0, &alice)], &req[0], a0.v - fee + 1, &alice, fee);
     flag(&format!("a payment one nanogrin short is refused before signing ({:?}), the wallet records no signature", short.as_ref().err()),
         short.is_err() && !alice.signed.borrow().keys().any(|(i, _)| *i == a0.idx), &mut pass, &mut fail);
+    let dup = pay_to_request(&gs, &rg, &[(&a0, &alice), (&a0, &alice)], &req[0], amount, &alice, body_weight(2, 2, 1) * ACCEPT_FEE_BASE).err();
+    flag(&format!("the same input selected twice is refused before signing ({dup:?})"), dup.is_some() && alice.signed.borrow().is_empty(), &mut pass, &mut fail);
     let lowfee = pay_to_request(&gs, &rg, &[(&a0, &alice)], &req[0], amount, &alice, fee - 1);
     let zw = Wallet::new([5u8; 32]); // a separate payer for the zero-change probe, which is built but not sent
     let (_, zc) = build_coinbase(&gs, &rg, &zw, REWARD);

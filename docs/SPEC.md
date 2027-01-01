@@ -1,6 +1,6 @@
 # Switch-mode Grin, specification v5
 
-1 January 2027. The current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (104 of 104 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.** The plan around it: [PLAN.md](PLAN.md). Earlier versions and the reasons behind each choice: the [research history](https://gist.github.com/DanilaGrinRus/5c00a315ac570d8dce894256e0396bce).
+1 January 2027. The current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (105 of 105 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.** The plan around it: [PLAN.md](PLAN.md). Earlier versions and the reasons behind each choice: the [research history](https://gist.github.com/DanilaGrinRus/5c00a315ac570d8dce894256e0396bce).
 
 ## Key decisions
 

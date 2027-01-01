@@ -64,7 +64,7 @@ The [dormant switch rule](https://gist.github.com/DanilaGrinRus/f719b5f3ad2538bd
 | Block weight | Spend 24, output 55, kernel 5, limit 40,000 ([SPEC §6.4](SPEC.md#64-block-weight-and-fees)) | ≈ 1.4 MB per block |
 | Coinbase, restore | Grin's coinbase rules; every secret from (seed, index), a 20-byte note per output | — |
 
-A 1 → 2 transaction is **4,789 B** (today ≈ 1.6 KB). Verification on k256: 1.4–1.5 ms per output on one core, 0.36–0.39 ms on 8. The prototype passes 104 of 104 checks ([`crates/switchmode`](../crates/switchmode), [results](../results/result-v5.txt)).
+A 1 → 2 transaction is **4,789 B** (today ≈ 1.6 KB). Verification on k256: 1.4–1.5 ms per output on one core, 0.36–0.39 ms on 8. The prototype passes 105 of 105 checks ([`crates/switchmode`](../crates/switchmode), [results](../results/result-v5.txt)).
 
 ### 2c. Switching it on
 
@@ -86,7 +86,7 @@ A 1 → 2 transaction is **4,789 B** (today ≈ 1.6 KB). Verification on k256: 1
 
 | Piece | State |
 |---|---|
-| Switch-mode | [SPEC.md](SPEC.md), reference code (104/104), self-review [REVIEW.md](REVIEW.md) |
+| Switch-mode | [SPEC.md](SPEC.md), reference code (105/105), self-review [REVIEW.md](REVIEW.md) |
 | Exit rule | Draft RFC with reference code: [dormant switch rule](https://gist.github.com/DanilaGrinRus/f719b5f3ad2538bdc43de3201a5755d7) |
 | Type 2 | Draft RFC with vectors checked against secp256k1-zkp: [RFC-switch-type-2.md](RFC-switch-type-2.md) |
 | Not done | Cryptographer review; integration into a Grin node; constant-time code; libsecp256k1; batch verification of kernels |

@@ -213,7 +213,13 @@ fn check_weight(b: &Block) -> Result<(), String> {
 fn build_tx(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&Coin, &Wallet)], outs: &[(u64, &Wallet)], feat: KFeat, force_x: Option<Scalar>) -> (Tx, Vec<Coin>) {
     try_build_tx(gs, rg, ins, outs, feat, force_x, true).unwrap()
 }
+/// An input selected twice would be signed and then refused by the block ("input spent twice").
+fn distinct_inputs(ins: &[(&Coin, &Wallet)]) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    if ins.iter().any(|(c, _)| !seen.insert(c.body())) { Err("the same input is selected twice".into()) } else { Ok(()) }
+}
 fn try_build_tx(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&Coin, &Wallet)], outs: &[(u64, &Wallet)], feat: KFeat, force_x: Option<Scalar>, rules: bool) -> Result<(Tx, Vec<Coin>), String> {
+    distinct_inputs(ins)?;
     let vin = ins.iter().try_fold(0u64, |a, (c, _)| a.checked_add(c.v)).ok_or("amount overflow")?;
     let vout = outs.iter().map(|(v, _)| *v).chain([feat.fee()]).try_fold(0u64, |a, v| a.checked_add(v)).ok_or("amount overflow")?;
     if vin != vout { return Err(format!("inputs {vin} != outputs + fee {vout}")); }
@@ -230,6 +236,7 @@ fn try_build_tx(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&Coin, &Wallet)], outs: &[
 /// or signed it checks the amounts and the relay minimum for the outputs it will really make
 /// (no change output when the change is zero), so a refused send leaves W1-W4 state untouched.
 fn send(gs: &Gens, rg: &rp2::Rp2Gens, ins: &[(&Coin, &Wallet)], amount: u64, to: &Wallet, change_to: &Wallet, fee: u64) -> Result<(Tx, Vec<Coin>), String> {
+    distinct_inputs(ins)?;
     let total = ins.iter().try_fold(0u64, |a, (c, _)| a.checked_add(c.v)).ok_or("amount overflow")?;
     let change = amount.checked_add(fee).and_then(|d| total.checked_sub(d))
         .ok_or_else(|| format!("inputs {total} do not cover the payment {amount} and the fee {fee}"))?;
@@ -991,6 +998,8 @@ pub fn run_all() -> (usize, usize) {
         let (cb, _) = build_coinbase(&gs, &rg, &miner, REWARD + min2);
         check(&format!("send: fee one below the minimum refused before signing ({low:?}, wallet untouched: {clean}); the exact minimum {min2} on the same input relays and is accepted"),
             true, if low.is_some() && clean { ok.accept_fee_ok().and_then(|_| validate(&gs, &rg, &c4, &block(3 + COINBASE_MATURITY + COINBASE_MATURITY, &[cb, ok]))) } else { Err("not refused early".into()) }, &mut pass, &mut fail);
+        let dup = send(&gs, &rg, &[(&scoin, &s), (&scoin, &s)], 1_000_000_000, &bob, &s, body_weight(2, 2, 1) * ACCEPT_FEE_BASE).err();
+        flag(&format!("send: the same input selected twice is refused before signing ({dup:?})"), dup.is_some() && s.signed.borrow().len() == 1, &mut pass, &mut fail);
         let z = Wallet::new([40u8; 32]);
         let (_, zcoin) = build_coinbase(&gs, &rg, &z, REWARD);
         let min1 = body_weight(1, 1, 1) * ACCEPT_FEE_BASE;

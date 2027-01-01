@@ -53,7 +53,7 @@ Rust, `k256`, one desktop core (AMD Ryzen 7 7800X3D, WSL), synthetic chain. Raw 
 | Inflation with a quantum computer | possible | **≈ 2⁻¹²⁴** (QROM, at 2⁶⁴ hash queries) |
 | Theft with a quantum computer | possible | **prevented** (SHA-256 second preimage) |
 
-The transition prototype runs **104 checks**:
+The transition prototype runs **105 checks**:
 - honest blocks, cut-through, kernel features (Plain, Coinbase, HeightLocked, NRD), coinbase and maturity;
 - eleven theft, redirect, replay and drop attempts by an attacker who knows every discrete log;
 - a block that balances but inflates through a negative output, stopped only by the range proof;
@@ -63,7 +63,7 @@ The transition prototype runs **104 checks**:
 - archive checks of records against header roots, and a fast sync after pruning;
 - migration of legacy Pedersen outputs: type 2 in one step, type 1 by seal and reveal, theft attempts on both, and the supply cap stopping a forged legacy output;
 - restore from seed;
-- wallet edge cases from an independent review: the RFC key-hash vector, a usable wallet after restore, dust below the sweep fee, ten sweeps after ten restores, a migration rebuilt from the seed alone and with its inputs reordered, overflowing sums, a send refused below the relay minimum before anything is signed.
+- wallet edge cases from an independent review: the RFC key-hash vector, a usable wallet after restore, dust below the sweep fee, ten sweeps after ten restores, a migration rebuilt from the seed alone and with its inputs reordered, overflowing sums, a send refused below the relay minimum or with an input selected twice before anything is signed.
 
 ## Experiments
 
@@ -71,7 +71,7 @@ Optional prototypes beside the transition scheme: "we could also do it this way"
 
 | Experiment | What it tries | Checks |
 |---|---|---|
-| [Payments without the receiver online](docs/experiments/PAYMENT-REQUESTS.md) | The receiver hands out payment-request entries in advance; the sender builds everything alone. Wallet rule W4 for an entry paid again, and restoring a key's history from an archive node by a prefix filter | 19 |
+| [Payments without the receiver online](docs/experiments/PAYMENT-REQUESTS.md) | The receiver hands out payment-request entries in advance; the sender builds everything alone. Wallet rule W4 for an entry paid again, and restoring a key's history from an archive node by a prefix filter | 20 |
 
 ## Honest limitations
 
