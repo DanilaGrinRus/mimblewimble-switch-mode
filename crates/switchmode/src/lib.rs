@@ -194,7 +194,8 @@ impl Tx {
     fn weight(&self) -> u64 { body_weight(self.record.spends.len(), self.outputs.len(), self.kernels.len()) }
     /// Relay policy: the kernels' fees must cover weight x ACCEPT_FEE_BASE.
     fn accept_fee_ok(&self) -> Result<(), String> {
-        let (fee, min) = (self.kernels.iter().map(|k| k.feat.fee()).sum::<u64>(), self.weight() * ACCEPT_FEE_BASE);
+        let fee = self.kernels.iter().try_fold(0u64, |a, k| a.checked_add(k.feat.fee())).ok_or("fees overflow")?;
+        let min = self.weight().checked_mul(ACCEPT_FEE_BASE).ok_or("weight overflow")?;
         if fee < min { Err(format!("fee {fee} below the relay minimum {min}")) } else { Ok(()) }
     }
 }
@@ -303,6 +304,9 @@ fn spend_ids(r: &Record) -> Option<Vec<[u8; 32]>> {
 
 fn validate(gs: &Gens, rg: &rp2::Rp2Gens, ch: &Chain, b: &Block) -> Result<(), String> {
     check_weight(b)?;
+    // fees and reward in checked arithmetic: a wrapped u64 must never reach the balance
+    let fees = b.kernels.iter().try_fold(0u64, |a, k| a.checked_add(k.feat.fee())).ok_or("fees overflow")?;
+    let minted = REWARD.checked_add(fees).ok_or("reward + fees overflow")?;
     // all range proofs of the block in one batch
     let items: Vec<(P, P, [u8; 32], &rp2::ProofCs)> = b.outputs.iter().map(|o| (o.com.c, o.com.d, o.skh, &o.rp)).collect();
     if !rp2::verify_batch_cs(rg, &items, &mut weight) { return Err("range proof".into()); }
@@ -315,7 +319,7 @@ fn validate(gs: &Gens, rg: &rp2::Rp2Gens, ch: &Chain, b: &Block) -> Result<(), S
             KFeat::NoRecentDuplicate { relative_height, .. } => {
                 let e = com_bytes(&k.excess);
                 if !nrd_here.insert(e.clone()) { return Err("NRD kernel duplicated in the block".into()); }
-                if let Some(h) = ch.nrd.get(&e) { if b.height - h < relative_height as u64 { return Err("NRD kernel within its relative height".into()); } }
+                if let Some(h) = ch.nrd.get(&e) { if b.height.saturating_sub(*h) < relative_height as u64 { return Err("NRD kernel within its relative height".into()); } }
             }
             _ => {}
         }
@@ -375,12 +379,11 @@ fn validate(gs: &Gens, rg: &rp2::Rp2Gens, ch: &Chain, b: &Block) -> Result<(), S
         }
     }
     if claimed.values().any(|u| !*u) { return Err("a record names an output that is neither in the block nor spent in it".into()); }
-    let fees: u64 = b.kernels.iter().map(|k| k.feat.fee()).sum();
     let cb_outs: Vec<Com> = b.outputs.iter().filter(|o| o.features == OUT_COINBASE).map(|o| o.com).collect();
     let cb_kernels: Vec<Kernel3> = b.kernels.iter().filter(|k| k.feat == KFeat::Coinbase).cloned().collect();
-    if !coinbase3_ok(gs, &cb_outs, &cb_kernels, REWARD + fees) { return Err("coinbase amount".into()); }
+    if !coinbase3_ok(gs, &cb_outs, &cb_kernels, minted) { return Err("coinbase amount".into()); }
     let outs: Vec<Com> = b.outputs.iter().map(|o| o.com).collect();
-    if !balance3_ok(gs, &inputs, &outs, &b.kernels, &b.offset, REWARD + fees) { return Err("balance".into()); }
+    if !balance3_ok(gs, &inputs, &outs, &b.kernels, &b.offset, minted) { return Err("balance".into()); }
     Ok(())
 }
 fn apply(ch: &mut Chain, b: &Block) {
@@ -1005,6 +1008,10 @@ pub fn run_all() -> (usize, usize) {
         let min1 = body_weight(1, 1, 1) * ACCEPT_FEE_BASE;
         let (zt, _) = send(&gs, &rg, &[(&zcoin, &z)], REWARD - min1, &bob, &z, min1).unwrap();
         flag(&format!("send with zero change makes one output and pays the 1 -> 1 minimum {min1}"), zt.outputs.len() == 1 && zt.accept_fee_ok().is_ok(), &mut pass, &mut fail);
+        let mut wrap = block(3 + COINBASE_MATURITY, &[]);
+        for _ in 0..2 { wrap.kernels.push(kernel_det(&gs, KFeat::Plain { fee: u64::MAX / 2 + 1 }, &Os.scalar())); }
+        let r = validate(&gs, &rg, &c4, &wrap);
+        flag(&format!("a block whose kernel fees overflow u64 is refused before the balance, no wrap ({:?})", r.as_ref().err()), r.as_ref().err().map_or(false, |e| e.contains("overflow")), &mut pass, &mut fail);
         let big = Coin { v: u64::MAX, ..mcoin.clone() };
         let r = try_build_tx(&gs, &rg, &[(&big, &miner)], &[(u64::MAX, &w), (1, &w)], KFeat::Plain { fee: 0 }, None, true);
         flag(&format!("amounts that overflow u64 are refused by the builder ({:?})", r.as_ref().err()), r.is_err(), &mut pass, &mut fail);

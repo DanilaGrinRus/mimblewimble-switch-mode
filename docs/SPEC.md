@@ -1,6 +1,6 @@
 # Switch-mode Grin, specification v5
 
-1 January 2027. The current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (105 of 105 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.** The plan around it: [PLAN.md](PLAN.md). Earlier versions and the reasons behind each choice: the [research history](https://gist.github.com/DanilaGrinRus/5c00a315ac570d8dce894256e0396bce).
+1 January 2027. The current, complete specification. Reference code: [`crates/switchmode`](../crates/switchmode) (106 of 106 checks, [`results/result-v5.txt`](../results/result-v5.txt)). **Not reviewed by a cryptographer.** The plan around it: [PLAN.md](PLAN.md). Earlier versions and the reasons behind each choice: the [research history](https://gist.github.com/DanilaGrinRus/5c00a315ac570d8dce894256e0396bce).
 
 ## Key decisions
 
@@ -207,4 +207,4 @@ A wallet restores without building GOTS trees: the note and the recomputed commi
 
 ## 12. Not done
 
-Review by a cryptographer; integration into a Grin node; constant-time code; libsecp256k1 implementation and timings; batch verification of kernels (section 6.4); migration transactions inside ordinary blocks; a wallet for legacy outputs without a switch pair.
+Review by a cryptographer; integration into a Grin node; constant-time code; libsecp256k1 implementation and timings; batch verification of kernels (section 6.4); migration transactions inside ordinary blocks; a wallet for legacy outputs without a switch pair; legacy type-2 keys derived as in the RFC (from `pq_root` and the 17-byte `key_id`; the prototype derives them from seed and index) and checked against a real Grin wallet.

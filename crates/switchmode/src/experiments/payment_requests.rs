@@ -95,10 +95,9 @@ impl Wallet {
     }
 }
 
-/// Test chain: 2 buckets. Key hashes are random, and with about 20 spends on the test chain one bit
-/// leaves another key's spend in the wallet's bucket except with probability about 2^-20 (with
-/// 4 buckets it was about 0.3%). A real network picks the bits so that a bucket holds hundreds of spends.
-const FILTER_BITS: u32 = 1;
+/// Test chain: 4 buckets; the setup makes sure another key's spend shares the wallet's bucket.
+/// A real network picks the bits so that a bucket holds hundreds of spends.
+const FILTER_BITS: u32 = 2;
 fn bucket(skh: &[u8; 32], bits: u32) -> u32 { u32::from_be_bytes(skh[..4].try_into().unwrap()) >> (32 - bits) }
 fn spend_keys(r: &Record) -> Vec<Option<[u8; 32]>> {
     let bodies: Vec<[u8; 32]> = r.spends.iter().map(|s| s.body).collect();
@@ -144,10 +143,20 @@ pub fn run() -> (usize, usize) {
     let part = REWARD / 2 / 16;
     let (t1, parts) = build_tx(&gs, &rg, &[(&c0[1], &carl)], &(0..16).map(|i| (if i == 0 { part - fee } else { part }, &carl)).collect::<Vec<_>>(), KFeat::Plain { fee }, None);
     hh += 1; let (cb, _) = build_coinbase(&gs, &rg, &miner, REWARD + fee); step(&gs, &rg, &mut ch, &block(hh, &[cb, t1]));
-    for p in &parts[1..] {
-        let (t, _) = build_tx(&gs, &rg, &[(p, &carl)], &[(p.v - fee, &carl)], KFeat::Plain { fee }, None);
+    // carl spends until one of his spends falls in the bucket of bob's first request key (known in
+    // advance: request keys come from the seed), so the archive check below never depends on luck
+    let target = bucket(&bob.key(REQ_BASE).skh, FILTER_BITS);
+    let mut shared = false;
+    let mut last = parts[1].clone();
+    let mut queue: Vec<Coin> = parts[1..].to_vec();
+    while let Some(p) = queue.pop() {
+        shared |= bucket(&carl.key(p.idx).skh, FILTER_BITS) == target;
+        let (t, cs) = build_tx(&gs, &rg, &[(&p, &carl)], &[(p.v - fee, &carl)], KFeat::Plain { fee }, None);
         hh += 1; let (cb, _) = build_coinbase(&gs, &rg, &miner, REWARD + fee); step(&gs, &rg, &mut ch, &block(hh, &[cb, t]));
+        last = cs[0].clone();
+        if queue.is_empty() && !shared { queue.push(last.clone()); }
     }
+    let _ = last;
     let h = hh;
 
     // ---- payment by request: the receiver (bob) is offline while alice pays ----

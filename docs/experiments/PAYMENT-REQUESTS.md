@@ -26,7 +26,7 @@ Pruning nodes drop records beyond the horizon; archive nodes keep them. A wallet
 
 - the archive node indexes every spend it holds by a prefix of the key hash it recovers from the signature (public data);
 - the wallet receives every record with a spend in that bucket, keeps the ones whose recovered key is its own, and marks their leaves as used;
-- the node sees only the bucket, which also holds other wallets' spends. The test chain uses 1 bit (2 buckets): key hashes are random, and with its ~20 spends the wallet is left alone in its bucket with probability about 2⁻²⁰; a real network picks the bits so that a bucket holds hundreds of spends.
+- the node sees only the bucket, which also holds other wallets' spends. The test chain uses 2 bits (4 buckets), and its setup spends until another key's spend falls in the wallet's bucket, so the check does not depend on chance; a real network picks the bits so that a bucket holds hundreds of spends.
 
 What stays open: no archive node is reachable, and an entry was paid again, and the first spend fell beyond the horizon, and the wallet was restored without history. Then the old 1-in-4,088 leaf-collision chance applies. A larger tree for request keys only (2¹⁶ leaves, +64 B per spend of such outputs) would lower it to about 1 in 65,000.
 

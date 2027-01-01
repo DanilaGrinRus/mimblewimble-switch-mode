@@ -441,9 +441,9 @@ pub fn kernel_de(b: &[u8]) -> Option<Kernel> {
 ///   sum(out.C) - sum(in.C) + fee*H == sum(excess.C) + offset*G
 ///   sum(out.D) - sum(in.D)         == sum(excess.D) + offset*J
 pub fn balance_ok(gs: &Gens, inputs: &[Com], outputs: &[Com], kernels: &[Kernel], offset: &Scalar) -> bool {
-    let fee: u64 = kernels.iter().map(|k| k.fee).sum();
+    let fee = kernels.iter().fold(Scalar::ZERO, |a, k| a + Scalar::from(k.fee)); // as scalars: no u64 wrap
     let lhs = outputs.iter().fold(Com::ZERO, |a, c| a.add(c)).sub(&inputs.iter().fold(Com::ZERO, |a, c| a.add(c)))
-        .add(&Com { c: gs.h * Scalar::from(fee), d: ProjectivePoint::IDENTITY });
+        .add(&Com { c: gs.h * fee, d: ProjectivePoint::IDENTITY });
     let rhs = kernels.iter().fold(Com::ZERO, |a, k| a.add(&k.excess)).add(&Com { c: gs.g * offset, d: gs.j * offset });
     lhs == rhs
 }
@@ -534,8 +534,9 @@ pub fn kernel3_de(b: &[u8]) -> Option<(Kernel3, usize)> {
 /// For a transaction minted = 0. For a block minted = reward + fees, so it reduces to
 ///   sum(out) - sum(in) == sum(excess) + offset*(G,J) + reward*(H,0).
 pub fn balance3_ok(gs: &Gens, inputs: &[Com], outputs: &[Com], kernels: &[Kernel3], offset: &Scalar, minted: u64) -> bool {
-    let fee: u64 = kernels.iter().map(|k| k.feat.fee()).sum();
-    let net = Scalar::from(fee) - Scalar::from(minted);
+    // summed as scalars: no u64 wrap (callers check the u64 total before)
+    let fee = kernels.iter().fold(Scalar::ZERO, |a, k| a + Scalar::from(k.feat.fee()));
+    let net = fee - Scalar::from(minted);
     let lhs = outputs.iter().fold(Com::ZERO, |a, c| a.add(c)).sub(&inputs.iter().fold(Com::ZERO, |a, c| a.add(c)))
         .add(&Com { c: gs.h * net, d: ProjectivePoint::IDENTITY });
     let rhs = kernels.iter().fold(Com::ZERO, |a, k| a.add(&k.excess)).add(&Com { c: gs.g * offset, d: gs.j * offset });

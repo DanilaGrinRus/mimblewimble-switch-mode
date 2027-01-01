@@ -11,13 +11,13 @@ PASS bob spends the request payment normally: accepted
 PASS alice sweeps the change that signed the rejected duplicate: accepted
 PASS the entry paid again once the first payment is spent: consensus accepts it, so the wallet must cover it: accepted
 PASS the second payment sits on the same GOTS key as the first
-PASS without W4: after 5732 candidate messages one lands on leaf 112 again (one-time key reused)
-PASS W4: the wallet signs that message on leaf 3028 instead, and it verifies
-ARCHIVE 2 buckets (1 bits); the wallet asks for bucket 1 only and gets 12 records: 1 spend(s) by its key, 11 by other keys
-PASS archive filter: the reply also holds 11 spends of other keys in the same bucket, so the node cannot tell which one is the wallet's
-PASS W4 after a restore: from that bucket alone the wallet learns 1 used leaf and signs on leaf 3028 instead of 112
-PASS without that history the restored wallet would sign on leaf 112 = 112 (the residual case W4 cannot cover alone)
+PASS without W4: after 1736 candidate messages one lands on leaf 724 again (one-time key reused)
+PASS W4: the wallet signs that message on leaf 3171 instead, and it verifies
+ARCHIVE 4 buckets (2 bits); the wallet asks for bucket 2 only and gets 5 records: 1 spend(s) by its key, 4 by other keys
+PASS archive filter: the reply also holds 4 spends of other keys in the same bucket, so the node cannot tell which one is the wallet's
+PASS W4 after a restore: from that bucket alone the wallet learns 1 used leaf and signs on leaf 3171 instead of 724
+PASS without that history the restored wallet would sign on leaf 724 = 724 (the residual case W4 cannot cover alone)
 PASS W4: a second message on a reserved leaf already used by this key is refused (wallet rule W4: this key already signed another message on that reserved leaf)
-PASS W4: the normal spend of the second payment uses leaf 1333, not 112
+PASS W4: the normal spend of the second payment uses leaf 2446, not 724
 PASS bob spends the second payment normally: accepted
 20 passed, 0 failed
